@@ -1,6 +1,6 @@
 use std::{
-	path::PathBuf,
-	process::{Command, ExitCode, Stdio},
+	path::{Path, PathBuf},
+	process::{Command, ExitCode},
 };
 fn run(args: &[&str]) -> Result<(), String> {
 	run_tool("cargo", args)
@@ -223,121 +223,11 @@ fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> Re
 	}
 	Ok(())
 }
-#[allow(dead_code)]
-fn package_windows(root: &std::path::Path) -> Result<(), String> {
-	let nsis_candidates = [
-		PathBuf::from("makensis"),
-		PathBuf::from("makensis.exe"),
-		PathBuf::from(r"C:\Program Files (x86)\NSIS\makensis.exe"),
-		PathBuf::from(r"C:\Program Files\NSIS\makensis.exe"),
-	];
-
-	let makensis = nsis_candidates.iter().find(|cmd| {
-		Command::new(cmd)
-			.arg("/VERSION")
-			.stdout(Stdio::null())
-			.stderr(Stdio::null())
-			.status()
-			.is_ok_and(|s| s.success())
-	});
-
-	if let Some(makensis) = makensis {
-		let installer_dir = PathBuf::from("dist-installer");
-		std::fs::create_dir_all(&installer_dir).map_err(|e| e.to_string())?;
-		let version = env!("CARGO_PKG_VERSION");
-		let status = Command::new(makensis)
-			.args([
-				"-NOCD",
-				&format!("-DVERSION={version}"),
-				&format!("-DDIST_DIR={}", root.display()),
-				&format!("-DOUTPUT_DIR={}", installer_dir.display()),
-				"packaging/windows/installer.nsi",
-			])
-			.status()
-			.map_err(|e| e.to_string())?;
-		if !status.success() {
-			return Err("NSIS installer compilation failed".into());
-		}
-		println!(
-			"Windows installer created: {}",
-			installer_dir
-				.join(format!("serein-{version}-setup.exe"))
-				.display()
-		);
-	} else {
-		println!(
-			"makensis not found; skipping Windows installer binary creation (installer script available at packaging/windows/installer.nsi)"
-		);
-	}
-	Ok(())
+fn target_dir() -> PathBuf {
+	std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| PathBuf::from("target"), PathBuf::from)
 }
-fn package() -> Result<(), String> {
-	let options: Vec<String> = std::env::args().skip(2).collect();
-	let format = match options.as_slice() {
-		[] => "deb",
-		[flag, value]
-			if flag == "--format"
-				&& matches!(value.as_str(), "deb" | "rpm" | "arch" | "dir" | "appimage")
-				&& cfg!(target_os = "linux") =>
-		{
-			value.as_str()
-		}
-		_ => {
-			return Err(
-				"Use cargo xtask package [--format deb|rpm|arch|dir|appimage (Linux only)]".into(),
-			);
-		}
-	};
-	let arguments = [
-		"build",
-		"--release",
-		"--locked",
-		"-p",
-		"serein",
-		"--no-default-features",
-	];
-	run(&arguments)?;
-	let root = PathBuf::from("dist");
-	std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-	let exe = if cfg!(windows) {
-		"serein.exe"
-	} else {
-		"serein"
-	};
-	let destination = if cfg!(target_os = "macos") {
-		let app = root.join("Serein.app/Contents");
-		std::fs::create_dir_all(app.join("MacOS")).map_err(|e| e.to_string())?;
-		std::fs::copy("packaging/macos/Info.plist", app.join("Info.plist"))
-			.map_err(|e| e.to_string())?;
-		app.join("MacOS").join(exe)
-	} else {
-		root.join(exe)
-	};
-	if cfg!(windows) {
-		std::fs::copy(
-			"packaging/windows/install-notifications.ps1",
-			root.join("install-notifications.ps1"),
-		)
-		.map_err(|e| e.to_string())?;
-	}
-	let source = std::env::var_os("CARGO_TARGET_DIR")
-		.map_or_else(|| PathBuf::from("target"), PathBuf::from)
-		.join("release")
-		.join(exe);
-	if cfg!(target_os = "macos") {
-		// macOS caches code signatures by inode. Replace the executable rather
-		// than overwrite a previously launched, signed file in place.
-		let staging = destination.with_extension("staging");
-		match std::fs::remove_file(&staging) {
-			Ok(()) => {}
-			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-			Err(error) => return Err(error.to_string()),
-		}
-		std::fs::copy(&source, &staging).map_err(|e| e.to_string())?;
-		std::fs::rename(&staging, &destination).map_err(|e| e.to_string())?;
-	} else {
-		std::fs::copy(&source, &destination).map_err(|e| e.to_string())?;
-	}
+
+fn stage_common_assets(root: &Path) -> Result<(), String> {
 	for file in [
 		"README.md",
 		"LICENSE-MIT",
@@ -346,25 +236,10 @@ fn package() -> Result<(), String> {
 	] {
 		std::fs::copy(file, root.join(file)).map_err(|e| e.to_string())?;
 	}
-	let resources = if cfg!(target_os = "macos") {
-		root.join("Serein.app/Contents/Resources")
-	} else {
-		root.clone()
-	};
-	if cfg!(target_os = "macos") {
-		let status = std::process::Command::new("sh")
-			.arg("packaging/macos/compile-icon.sh")
-			.arg(&resources)
-			.status()
-			.map_err(|e| e.to_string())?;
-		if !status.success() {
-			return Err("macOS app icon compilation failed".into());
-		}
-	}
-	std::fs::create_dir_all(resources.join("licenses")).map_err(|e| e.to_string())?;
+	std::fs::create_dir_all(root.join("licenses")).map_err(|e| e.to_string())?;
 	std::fs::copy(
 		"assets/sounds/README.md",
-		resources.join("licenses/notification-sounds.md"),
+		root.join("licenses/notification-sounds.md"),
 	)
 	.map_err(|e| e.to_string())?;
 	for file in [
@@ -390,111 +265,256 @@ fn package() -> Result<(), String> {
 	] {
 		std::fs::copy(
 			PathBuf::from("assets/fonts").join(file),
-			resources.join("licenses").join(file),
+			root.join("licenses").join(file),
 		)
 		.map_err(|e| e.to_string())?;
 	}
 	std::fs::copy(
 		"assets/twemoji/LICENSE-GRAPHICS",
-		resources.join("licenses/Twemoji-CC-BY-4.0.txt"),
+		root.join("licenses/Twemoji-CC-BY-4.0.txt"),
 	)
 	.map_err(|e| e.to_string())?;
 	std::fs::copy(
 		"assets/twemoji/LICENSE-UNICODE",
-		resources.join("licenses/Unicode-LICENSE.txt"),
+		root.join("licenses/Unicode-LICENSE.txt"),
 	)
 	.map_err(|e| e.to_string())?;
 	std::fs::copy(
 		"assets/icons/LICENSE",
-		resources.join("licenses/Phosphor-Icons-MIT.txt"),
+		root.join("licenses/Phosphor-Icons-MIT.txt"),
 	)
 	.map_err(|e| e.to_string())?;
 	std::fs::copy(
 		"assets/icons/LICENSE-SIMPLE-ICONS",
-		resources.join("licenses/Simple-Icons-CC0.txt"),
+		root.join("licenses/Simple-Icons-CC0.txt"),
 	)
 	.map_err(|e| e.to_string())?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/files"),
-		&resources.join("licenses/files"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/notifications"),
-		&resources.join("licenses/notifications"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/login"),
-		&resources.join("licenses/login"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/voice"),
-		&resources.join("licenses/voice"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/audio"),
-		&resources.join("licenses/audio"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/dependencies"),
-		&resources.join("licenses/dependencies"),
-	)?;
-	for file in [
-		"README.md",
-		"LICENSE-MIT",
-		"LICENSE-APACHE",
-		"THIRD_PARTY_NOTICES.md",
+	for directory in [
+		"files",
+		"notifications",
+		"login",
+		"voice",
+		"audio",
+		"dependencies",
 	] {
-		std::fs::copy(file, resources.join(file)).map_err(|e| e.to_string())?;
+		copy_directory(
+			&Path::new("assets/licenses").join(directory),
+			&root.join("licenses").join(directory),
+		)?;
 	}
-	if cfg!(target_os = "macos") {
-		// Seal only after every bundle resource has been staged. Ad-hoc signing
-		// needs no identity and makes no Developer ID or notarization claim.
-		let bundle = root.join("Serein.app");
-		let bundle = bundle.to_str().ok_or("Invalid bundle path")?;
-		// An ad-hoc signature's identity is its own hash, so it changes with every build and
-		// macOS keychain grants ("Always Allow") never survive one. A locally configured
-		// Developer ID identity keeps that trust stable across rebuilds; releases are signed
-		// and notarized separately by packaging/macos/sign-release.sh, which overrides this.
-		let identity = std::env::var("SEREIN_SIGNING_IDENTITY").unwrap_or_default();
-		let identity = if identity.trim().is_empty() {
-			"-".to_owned()
-		} else {
-			identity
+	Ok(())
+}
+
+fn find_webview2_loader_in_dir(dir: &Path) -> Option<PathBuf> {
+	let direct_x64 = dir.join("x64/WebView2Loader.dll");
+	if direct_x64.is_file() {
+		return Some(direct_x64);
+	}
+	let mut stack = vec![dir.to_path_buf()];
+	let mut fallback = None;
+	while let Some(current) = stack.pop() {
+		let Ok(entries) = std::fs::read_dir(&current) else {
+			continue;
 		};
-		run_tool("codesign", &["--force", "--sign", &identity, bundle])?;
-		run_tool("codesign", &["--verify", "--strict", bundle])?;
-	}
-	if cfg!(target_os = "linux") {
-		let mut arguments = vec![
-			if format == "appimage" {
-				"packaging/appimage/build.py"
-			} else {
-				"packaging/linux/package.py"
-			},
-			root.to_str().ok_or("Invalid package path")?,
-			env!("CARGO_PKG_VERSION"),
-		];
-		if format != "appimage" {
-			arguments.extend(["--format", format]);
+		for entry in entries.flatten() {
+			let path = entry.path();
+			if path.is_dir() {
+				stack.push(path);
+			} else if path
+				.file_name()
+				.is_some_and(|name| name.eq_ignore_ascii_case("WebView2Loader.dll"))
+			{
+				let text = path.to_string_lossy().to_ascii_lowercase();
+				if text.contains("x64") {
+					return Some(path);
+				}
+				if !text.contains("x86") && !text.contains("arm64") {
+					fallback.get_or_insert(path);
+				}
+			}
 		}
-		run_tool("python3", &arguments)?;
 	}
-	if cfg!(windows) {
-		package_windows(&root)?;
+	fallback
+}
+
+fn find_webview2_loader(target: &Path) -> Result<PathBuf, String> {
+	let build_dir = target.join("x86_64-pc-windows-gnu/release/build");
+	let mut candidates = Vec::new();
+	for entry in std::fs::read_dir(&build_dir).map_err(|e| e.to_string())? {
+		let entry = entry.map_err(|e| e.to_string())?;
+		let path = entry.path();
+		if path
+			.file_name()
+			.and_then(|name| name.to_str())
+			.is_some_and(|name| name.starts_with("webview2-com-sys-"))
+		{
+			let modified = entry
+				.metadata()
+				.and_then(|m| m.modified())
+				.unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+			candidates.push((modified, path.join("out")));
+		}
 	}
+	candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+	candidates
+		.into_iter()
+		.find_map(|(_, out)| find_webview2_loader_in_dir(&out))
+		.ok_or_else(|| format!("WebView2Loader.dll not found under {}", build_dir.display()))
+}
+
+fn verify_windows_pe_imports(exe: &Path) -> Result<(), String> {
+	let output = Command::new("x86_64-w64-mingw32-objdump")
+		.arg("-p")
+		.arg(exe)
+		.output()
+		.map_err(|e| format!("Failed to run x86_64-w64-mingw32-objdump: {e}"))?;
+	if !output.status.success() {
+		return Err("x86_64-w64-mingw32-objdump failed".into());
+	}
+	let stdout = String::from_utf8_lossy(&output.stdout);
+	let mut dlls = Vec::new();
+	for line in stdout.lines() {
+		if let Some(name) = line.trim().strip_prefix("DLL Name:") {
+			let dll = name.trim();
+			let lower = dll.to_ascii_lowercase();
+			if lower.contains("libstdc++")
+				|| lower.contains("libgcc_s")
+				|| lower.contains("libwinpthread")
+			{
+				return Err(format!(
+					"Unexpected dynamic MinGW runtime dependency in {}: {dll}",
+					exe.display()
+				));
+			}
+			dlls.push(dll.to_owned());
+		}
+	}
+	if dlls.is_empty() {
+		return Err(format!("No DLL imports parsed from {}", exe.display()));
+	}
+	Ok(())
+}
+
+fn package_windows_portable() -> Result<(), String> {
+	const TARGET: &str = "x86_64-pc-windows-gnu";
+	run(&[
+		"build",
+		"--release",
+		"--locked",
+		"--target",
+		TARGET,
+		"-p",
+		"serein",
+		"--no-default-features",
+	])?;
+	let root = PathBuf::from("dist/windows");
+	if root.exists() {
+		std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
+	}
+	std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+	let target = target_dir();
+	let source = target.join(TARGET).join("release/serein.exe");
+	let destination = root.join("serein.exe");
+	std::fs::copy(&source, &destination).map_err(|e| e.to_string())?;
+	let webview2 = find_webview2_loader(&target)?;
+	std::fs::copy(&webview2, root.join("WebView2Loader.dll")).map_err(|e| e.to_string())?;
+	std::fs::copy(
+		"packaging/windows/install-notifications.ps1",
+		root.join("install-notifications.ps1"),
+	)
+	.map_err(|e| e.to_string())?;
+	stage_common_assets(&root)?;
+	verify_windows_pe_imports(&destination)?;
 	println!(
-		"{} package executable: {} ({} bytes)",
-		if cfg!(target_os = "macos") {
-			"Locally ad-hoc signed (not notarized)"
-		} else {
-			"Unsigned"
-		},
+		"Windows portable package: {} ({} bytes; WebView2Loader.dll staged beside serein.exe; static MinGW runtime verified)",
 		destination.display(),
 		std::fs::metadata(&destination)
 			.map_err(|e| e.to_string())?
 			.len()
 	);
 	Ok(())
+}
+
+fn package_linux(format: &str) -> Result<(), String> {
+	run(&[
+		"build",
+		"--release",
+		"--locked",
+		"-p",
+		"serein",
+		"--no-default-features",
+	])?;
+	let root = PathBuf::from("dist");
+	std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+	let source = target_dir().join("release/serein");
+	let destination = root.join("serein");
+	std::fs::copy(&source, &destination).map_err(|e| e.to_string())?;
+	stage_common_assets(&root)?;
+	run_tool(
+		"python3",
+		&[
+			"packaging/linux/package.py",
+			root.to_str().ok_or("Invalid package path")?,
+			env!("CARGO_PKG_VERSION"),
+			"--format",
+			format,
+		],
+	)?;
+	println!(
+		"Unsigned package executable: {} ({} bytes)",
+		destination.display(),
+		std::fs::metadata(&destination)
+			.map_err(|e| e.to_string())?
+			.len()
+	);
+	Ok(())
+}
+
+fn package() -> Result<(), String> {
+	let options: Vec<String> = std::env::args().skip(2).collect();
+	let mut target: Option<&str> = None;
+	let mut format: Option<&str> = None;
+	let mut index = 0;
+	while index < options.len() {
+		match options[index].as_str() {
+			"--target" => {
+				let value = options
+					.get(index + 1)
+					.ok_or("Missing value for --target (expected linux or windows)")?;
+				match value.as_str() {
+					"linux" | "windows" => target = Some(value.as_str()),
+					_ => return Err("Unsupported --target; expected linux or windows".into()),
+				}
+				index += 2;
+			}
+			"--format" => {
+				let value = options
+					.get(index + 1)
+					.ok_or("Missing value for --format (expected arch or dir)")?;
+				match value.as_str() {
+					"arch" | "dir" => format = Some(value.as_str()),
+					_ => return Err("Unsupported --format; expected arch or dir".into()),
+				}
+				index += 2;
+			}
+			_ => {
+				return Err(
+					"Use cargo xtask package [--target linux|windows] [--format arch|dir (Linux only)]"
+						.into(),
+				);
+			}
+		}
+	}
+	match target.unwrap_or("linux") {
+		"windows" => {
+			if format.is_some() {
+				return Err("--format is only valid with --target linux".into());
+			}
+			package_windows_portable()
+		}
+		"linux" => package_linux(format.unwrap_or("arch")),
+		_ => unreachable!(),
+	}
 }
 fn enter_workspace() -> Result<(), String> {
 	// Shared target caches can reuse an executable built in a different worktree.

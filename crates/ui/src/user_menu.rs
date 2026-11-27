@@ -193,23 +193,6 @@ pub(super) fn contents(
 	let colors = crate::design::palette(ui);
 	ui.set_min_width(200.0);
 	ui.spacing_mut().button_padding = egui::vec2(8.0, 6.0);
-	if !user.webhook {
-		let channel = place.channel(state).and_then(|id| state.channel(id));
-		let mut targets = vec![extensions::MenuTarget::User {
-			user_id: user.id.to_string(),
-			guild_id: channel.and_then(|c| c.guild).map(|g| g.to_string()),
-			channel_id: channel.map(|c| c.id.to_string()),
-		}];
-		if let Place::Conversation(_) = place
-			&& let Some(dm) = channel.filter(|c| c.guild.is_none() && c.kind == 1)
-		{
-			targets.push(extensions::MenuTarget::Channel {
-				channel_id: dm.id.to_string(),
-				guild_id: None,
-			});
-		}
-		crate::extensions_ui::context_menu_targets(ui, &targets);
-	}
 	if ui
 		.button(crate::i18n::translate("user-menu-contents-profile"))
 		.clicked()

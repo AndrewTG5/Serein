@@ -1,5 +1,4 @@
 //! Discord wire DTOs. JSON values never become application state.
-pub mod activity_sessions;
 pub mod activity_sharing;
 pub mod application_commands;
 pub mod archives;
@@ -29,7 +28,6 @@ mod reactions;
 pub mod read_state;
 pub mod ready;
 pub mod relationships;
-pub mod rpc;
 pub mod search;
 pub mod server_admin;
 pub mod server_audit_log;
@@ -38,7 +36,6 @@ pub mod server_invites;
 pub mod server_roles;
 pub mod server_settings;
 pub mod settings_update;
-pub mod spotify;
 pub mod stickers;
 pub mod stream;
 pub mod thread_members;

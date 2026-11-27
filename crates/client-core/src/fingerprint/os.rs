@@ -35,7 +35,7 @@ fn version(value: &str) -> Option<String> {
 }
 
 /// Free text such as a distribution name, kept to printable characters and a bounded length.
-#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
+#[cfg(any(test, not(target_os = "windows")))]
 fn label(value: &str) -> Option<String> {
 	let value = value.trim();
 	(!value.is_empty() && !value.chars().any(char::is_control))
@@ -43,33 +43,11 @@ fn label(value: &str) -> Option<String> {
 }
 
 /// Output of a short system tool; nothing when it is missing, fails or says too much.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "windows")]
 fn tool(command: &mut std::process::Command) -> Option<String> {
 	let output = command.stdin(std::process::Stdio::null()).output().ok()?;
 	(output.status.success() && output.stdout.len() <= 512)
 		.then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-#[cfg(target_os = "macos")]
-fn read() -> Os {
-	// The plist names its value right after the key; no parser needed for one string.
-	let product = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist")
-		.ok()
-		.and_then(|plist| {
-			let after = plist.split("<key>ProductVersion</key>").nth(1)?;
-			let start = after.find("<string>")? + "<string>".len();
-			let end = after[start..].find("</string>")?;
-			version(&after[start..start + end])
-		});
-	let darwin =
-		tool(std::process::Command::new("/usr/sbin/sysctl").args(["-n", "kern.osrelease"]))
-			.and_then(|release| version(&release));
-	Os {
-		version: product.unwrap_or_default(),
-		sdk: darwin.and_then(|release| release.split('.').next().map(str::to_owned)),
-		build_revision: None,
-		linux: None,
-	}
 }
 
 #[cfg(target_os = "windows")]
@@ -101,10 +79,9 @@ fn read() -> Os {
 	}
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "windows"))]
 fn read() -> Os {
 	let env = |name: &str| std::env::var(name).ok().and_then(|value| label(&value));
-	let has = |name: &str| std::env::var_os(name).is_some();
 	let distro = std::fs::read_to_string("/etc/os-release")
 		.ok()
 		.and_then(|text| {
@@ -127,15 +104,7 @@ fn read() -> Os {
 				env("GDMSESSION").unwrap_or_else(|| "unknown".into())
 			),
 			distro,
-			runtime_environment: if has("FLATPAK_ID") {
-				"flatpak"
-			} else if has("SNAP") || has("SNAP_NAME") {
-				"snap"
-			} else if has("APPIMAGE") || has("APPDIR") {
-				"appimage"
-			} else {
-				"native"
-			},
+			runtime_environment: "native",
 			display_server: env("XDG_SESSION_TYPE").unwrap_or_else(|| "unknown".into()),
 		}),
 	}

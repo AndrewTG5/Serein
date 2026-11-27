@@ -2,31 +2,19 @@
 use eframe::egui;
 
 fn main() {
-	let legacy: model::Keybinds = serde_json::from_str("{}").unwrap();
-	assert!(legacy.global_enabled);
+	let legacy: model::Keybinds = serde_json::from_str(r#"{"global_enabled":true}"#).unwrap();
+	assert!(legacy.is_valid());
 	let store = local_store::LocalStore::open(std::path::Path::new(":memory:")).unwrap();
 	let mut preferences = local_store::AppPreferences::default();
-	preferences.keybinds.global_enabled = false;
+	preferences.keybinds.push_to_talk =
+		model::KeyChord::new("V", model::keybinds::PRIMARY | model::keybinds::SHIFT);
 	store.save_app_preferences(&preferences).unwrap();
 	let mut view = ui::MessagingUi::default();
 	view.keybinds = store.app_preferences().unwrap().keybinds;
-	assert!(!view.keybinds.global_enabled);
-
-	let runtime = tokio::runtime::Builder::new_current_thread()
-		.build()
-		.unwrap();
-	let mut hotkeys = platform::hotkeys::Hotkeys::new(|| {});
-	// Plain letters are watched rather than registered, so enabling this synthetic
-	// configuration exercises switching back to focused input without capturing OS shortcuts.
-	let mut plain = model::Keybinds::default();
-	plain.toggle_mute.modifiers = 0;
-	plain.toggle_deafen.modifiers = 0;
-	hotkeys.sync(&plain, false, &runtime);
-	hotkeys.sync(&view.keybinds, false, &runtime);
-	assert_eq!(hotkeys.global_toggle_mask(), 0);
-	assert_eq!(hotkeys.take_toggle_pending(), 0);
-	assert!(!hotkeys.push_to_talk_down());
-	assert!(hotkeys.status().contains("off"));
+	assert_eq!(
+		view.keybinds.push_to_talk,
+		preferences.keybinds.push_to_talk
+	);
 
 	for focused in [true, false] {
 		let ctx = egui::Context::default();
@@ -49,12 +37,9 @@ fn main() {
 			},
 			|ui| {
 				assert_eq!(
-					view.voice_toggle_pressed(ui.ctx(), |action, chord| hotkeys
-						.is_global(action, chord)),
+					view.voice_toggle_pressed(ui.ctx()),
 					if focused { 3 } else { 0 }
 				);
-				view.keybinds.push_to_talk.modifiers =
-					model::keybinds::PRIMARY | model::keybinds::SHIFT;
 				assert_eq!(view.push_to_talk_down(ui.ctx()), focused);
 			},
 		)
@@ -111,7 +96,7 @@ fn main() {
 				},
 				|ui| {
 					assert_eq!(
-						view.voice_toggle_pressed(ui.ctx(), |_, _| false),
+						view.voice_toggle_pressed(ui.ctx()),
 						u8::from(focused),
 						"{}",
 						key.name()
@@ -122,6 +107,6 @@ fn main() {
 		}
 	}
 	println!(
-		"Focused keybind check passed: saved preference, disabled global input, focused mute/deafen/PTT, media/browser/system keys and unfocused suppression."
+		"Focused keybind check passed: saved preference, focused mute/deafen/PTT, media/browser/system keys and unfocused suppression."
 	);
 }

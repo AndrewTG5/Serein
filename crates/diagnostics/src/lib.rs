@@ -1123,7 +1123,7 @@ mod tests {
 			0
 		);
 		assert_eq!(std::fs::read(&target).unwrap(), b"unchanged");
-		#[cfg(all(unix, not(target_os = "macos")))]
+		#[cfg(target_os = "linux")]
 		{
 			use rustix::fs::{CWD, Mode, mkfifoat};
 			std::fs::remove_file(&path).unwrap();

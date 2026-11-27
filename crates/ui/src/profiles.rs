@@ -1381,14 +1381,12 @@ pub(crate) fn presence_badge(
 		.on_hover_text(presence_label(status));
 }
 
-/// A member's profile theme colors, unless a plain-profiles tweak hides them.
+/// A member's profile theme colors.
 pub(crate) fn shown_theme_colors(
-	ctx: &egui::Context,
+	_ctx: &egui::Context,
 	profile: &model::UserProfile,
 ) -> Option<[u32; 2]> {
-	profile
-		.theme_colors
-		.filter(|_| !crate::interface_tweaks::on(ctx, extensions::InterfaceTweak::PlainProfiles))
+	profile.theme_colors
 }
 
 /// Discord's typing badge: the status disc stretched leftward into a pill of the status
@@ -1403,16 +1401,10 @@ pub(crate) fn typing_badge(ui: &mut egui::Ui, rect: Rect, status: Option<&str>, 
 	painter.rect_filled(pill.expand(ring_width), radius + ring_width, ring);
 	painter.rect_filled(pill, radius, presence_color(status.unwrap_or("offline")));
 	let time = ui.input(|input| input.time);
-	let animate =
-		!crate::interface_tweaks::on(ui.ctx(), extensions::InterfaceTweak::StaticTypingIndicator);
 	for dot in 0..3 {
 		// Each dot brightens a third of a 1.2 s cycle after the previous one.
 		let phase = (time / 1.2 - f64::from(dot) / 3.0).rem_euclid(1.0);
-		let pulse = if animate {
-			(1.0 - (phase * std::f64::consts::TAU).cos()) as f32 / 2.0
-		} else {
-			1.0
-		};
+		let pulse = (1.0 - (phase * std::f64::consts::TAU).cos()) as f32 / 2.0;
 		painter.circle_filled(
 			pos2(
 				pill.center().x + (dot as f32 - 1.0) * radius * 1.15,
@@ -1422,14 +1414,9 @@ pub(crate) fn typing_badge(ui: &mut egui::Ui, rect: Rect, status: Option<&str>, 
 			Color32::WHITE.gamma_multiply(0.45 + 0.55 * pulse),
 		);
 	}
-	// Animates only while someone is typing; indicators expire within ten seconds, so still
-	// dots still need a slow frame to disappear on time.
+	// Typing indicators animate at 20 Hz and expire within ten seconds.
 	ui.ctx()
-		.request_repaint_after(std::time::Duration::from_millis(if animate {
-			50
-		} else {
-			1000
-		}));
+		.request_repaint_after(std::time::Duration::from_millis(50));
 	ui.allocate_rect(pill.expand(ring_width), egui::Sense::hover())
 		.on_hover_text(crate::i18n::translate("typing-badge-typing"));
 }
@@ -1497,7 +1484,7 @@ pub(crate) fn presence(
 	&[model::RichActivity],
 	model::ClientPlatforms,
 ) {
-	let remote = if let Some(member) = state
+	if let Some(member) = state
 		.members
 		.as_ref()
 		.filter(|list| {
@@ -1534,8 +1521,7 @@ pub(crate) fn presence(
 				)
 			},
 		)
-	};
-	with_local_activity(state, user, remote)
+	}
 }
 
 pub(crate) fn member_presence<'a>(
@@ -1548,7 +1534,7 @@ pub(crate) fn member_presence<'a>(
 	&'a [model::RichActivity],
 	model::ClientPlatforms,
 ) {
-	let remote = if guild.is_some()
+	if guild.is_some()
 		&& state.members.as_ref().is_some_and(|list| {
 			list.guild == guild
 				&& list.freshness != model::Freshness::Unavailable
@@ -1572,31 +1558,6 @@ pub(crate) fn member_presence<'a>(
 				)
 			},
 		)
-	};
-	with_local_activity(state, member.user.id, remote)
-}
-
-fn with_local_activity<'a>(
-	state: &'a State,
-	user: Id,
-	remote: (
-		Option<&'a str>,
-		Option<&'a str>,
-		&'a [model::RichActivity],
-		model::ClientPlatforms,
-	),
-) -> (
-	Option<&'a str>,
-	Option<&'a str>,
-	&'a [model::RichActivity],
-	model::ClientPlatforms,
-) {
-	if state.user.as_ref().is_some_and(|own| own.id == user)
-		&& let Some(activity) = state.local_game_activity()
-	{
-		(remote.0, remote.1, std::slice::from_ref(activity), remote.3)
-	} else {
-		remote
 	}
 }
 
@@ -2354,17 +2315,7 @@ fn local_date(seconds: i64) -> Option<String> {
 		.map(|date| crate::local_time::local(date).date().to_string())
 }
 
-/// The role name a plugin receives, held to the host's role-target rules: control
-/// characters dropped and at most Discord's role-name length.
-fn role_target_name(name: &str) -> String {
-	name.chars()
-		.filter(|c| !c.is_control())
-		.take(extensions::MAX_ROLE_NAME_CHARS)
-		.collect()
-}
-
-/// Draws a member's role chips, collapsing overflow into a `+N` chip, with a plugin role
-/// menu on each chip when an enabled plugin offers role actions.
+/// Draws a member's role chips, collapsing overflow into a `+N` chip.
 pub(crate) fn role_chips(
 	ui: &mut egui::Ui,
 	theme: &Theme,
@@ -2392,8 +2343,7 @@ pub(crate) fn role_chips(
 		})
 		.collect();
 	let expanded_id = ui.make_persistent_id(("profile-roles-expanded", guild.guild, user));
-	let expanded = crate::interface_tweaks::on(ui.ctx(), extensions::InterfaceTweak::ExpandedRoles)
-		|| ui.data(|data| data.get_temp::<bool>(expanded_id).unwrap_or(false));
+	let expanded = ui.data(|data| data.get_temp::<bool>(expanded_id).unwrap_or(false));
 	let fits = |widths: &[f32]| {
 		let mut rows = 1;
 		let mut used = 0.0;
@@ -2435,38 +2385,7 @@ pub(crate) fn role_chips(
 				(*width - 21.0).max(0.0),
 			);
 			let size = vec2(*width, galley.size().y + 6.0);
-			let menu =
-				crate::extensions_ui::has_context_actions(ui.ctx(), extensions::Surface::Role);
-			let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-			// Keyed by role so an open menu stays on its chip when live updates reorder roles.
-			let id = egui::Id::unique(("profile-role-chip", guild.guild, user, role.id));
-			let response = ui.interact(
-				rect,
-				id,
-				if menu {
-					egui::Sense::click()
-				} else {
-					egui::Sense::hover()
-				},
-			);
-			let target_name = role_target_name(&role.name);
-			// With plugin role actions the chip is a control: screen readers announce it as a
-			// button named after the role, its color when it has one so equal names stay
-			// distinguishable, and the Extensions menu it opens on any activation.
-			if menu {
-				response.widget_info(|| {
-					let extensions = crate::i18n::translate("timeline-message-actions-extensions");
-					let label = if role.color == 0 {
-						format!("{target_name}, {extensions}")
-					} else {
-						format!(
-							"{target_name}, #{:06X}, {extensions}",
-							role.color & 0xff_ffff
-						)
-					};
-					egui::WidgetInfo::labeled(egui::Role::Button, true, label)
-				});
-			}
+			let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
 			ui.painter().rect_filled(rect, 6, theme.chip);
 			let color = if role.color == 0 {
 				theme.muted
@@ -2480,23 +2399,7 @@ pub(crate) fn role_chips(
 				galley,
 				theme.text,
 			);
-			let response = response.on_hover_text(&role.name);
-			if menu {
-				let mut popup = crate::user_menu::popup(&response, id.with("menu"));
-				if response.clicked() {
-					popup = popup
-						.open_memory(Some(egui::SetOpenCommand::Bool(true)))
-						.at_position(response.rect.left_bottom());
-				}
-				let target = extensions::MenuTarget::Role {
-					guild_id: guild.guild.to_string(),
-					role_id: role.id.to_string(),
-					user_id: Some(user.to_string()),
-					name: target_name,
-					color: role.color & 0xff_ffff,
-				};
-				popup.show(|ui| crate::extensions_ui::context_menu_entries(ui, &target));
-			}
+			let _ = response.on_hover_text(&role.name);
 		}
 		let hidden = roles.len() - visible;
 		if hidden > 0 {
@@ -4403,15 +4306,7 @@ fn card_view(
 									}
 								}
 								if pending {
-									pending_sections(
-										ui,
-										&mut sections,
-										full,
-										!own && !crate::interface_tweaks::on(
-											ui.ctx(),
-											extensions::InterfaceTweak::HiddenProfileNotes,
-										),
-									);
+									pending_sections(ui, &mut sections, full, !own);
 								}
 								if let Some(data) = data.filter(|d| d.private) {
 									// The service withheld the rest; say so, like Discord.
@@ -4561,12 +4456,7 @@ fn card_view(
 										);
 									}
 									// Discord keeps the private note at the bottom of the profile.
-									if !own
-										&& !user.webhook && !data.private
-										&& !crate::interface_tweaks::on(
-											ui.ctx(),
-											extensions::InterfaceTweak::HiddenProfileNotes,
-										) {
+									if !own && !user.webhook && !data.private {
 										section(
 											ui,
 											&theme,
@@ -5184,57 +5074,9 @@ fn synthetic_frame() -> model::ProfileFrame {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	/// Checks that role names with control characters or past the role-name limit still
-	/// produce a role target the host accepts.
-	#[test]
-	fn role_target_names_always_pass_host_validation() {
-		let long = "x".repeat(extensions::MAX_ROLE_NAME_CHARS + 50);
-		for (name, expected) in [
-			("Mod\u{7}er\nator", "Moderator".to_owned()),
-			(long.as_str(), "x".repeat(extensions::MAX_ROLE_NAME_CHARS)),
-		] {
-			let sanitized = role_target_name(name);
-			assert_eq!(sanitized, expected);
-			extensions::MenuTarget::Role {
-				guild_id: "1".into(),
-				role_id: "2".into(),
-				user_id: Some("3".into()),
-				name: sanitized,
-				color: 0x3498db,
-			}
-			.validate()
-			.expect("sanitized role target is valid");
-			let raw = extensions::MenuTarget::Role {
-				guild_id: "1".into(),
-				role_id: "2".into(),
-				user_id: Some("3".into()),
-				name: name.into(),
-				color: 0x3498db,
-			};
-			assert!(raw.validate().is_err(), "the unsanitized name is rejected");
-		}
-	}
 
-	fn tweaks(ctx: &egui::Context, on: &[extensions::InterfaceTweak]) {
-		crate::interface_tweaks::publish(ctx, &std::sync::Arc::new(on.iter().copied().collect()));
-	}
-
-	/// Checks that the plain-profiles tweak hides a member's profile theme colors.
 	#[test]
-	fn plain_profiles_tweak_hides_member_theme_colors() {
-		let ctx = egui::Context::default();
-		let user = test_support::message(1, Id(10)).author;
-		let profile = synthetic(&user, None);
-		assert!(profile.theme_colors.is_some());
-		tweaks(&ctx, &[]);
-		assert_eq!(shown_theme_colors(&ctx, &profile), profile.theme_colors);
-		tweaks(&ctx, &[extensions::InterfaceTweak::PlainProfiles]);
-		assert_eq!(shown_theme_colors(&ctx, &profile), None);
-	}
-
-	/// Checks that the expanded-roles tweak lists every role instead of a `+N` overflow chip.
-	#[test]
-	fn expanded_roles_tweak_shows_every_role() {
+	fn role_chips_collapse_overflow_into_plus_n() {
 		let mut state = test_support::chat_demo_state();
 		let mut snapshot = test_support::permission_snapshot(&state);
 		let guild = snapshot.guilds[0].id;
@@ -5272,51 +5114,31 @@ mod tests {
 			pronouns: String::new(),
 			joined_at: None,
 		};
-		let drawn = |on: &[extensions::InterfaceTweak]| {
-			let ctx = egui::Context::default();
-			let output = ctx.run_ui(
-				egui::RawInput {
-					screen_rect: Some(egui::Rect::from_min_size(
-						egui::Pos2::ZERO,
-						vec2(300.0, 600.0),
-					)),
-					..Default::default()
-				},
-				|ui| {
-					tweaks(ui.ctx(), on);
-					let theme = Theme::new(&design::palette(ui), None);
-					role_chips(ui, &theme, &state, Id(42), &member);
-				},
-			);
-			let mut texts = Vec::new();
-			let mut stack: Vec<_> = output.shapes.iter().map(|clipped| &clipped.shape).collect();
-			while let Some(shape) = stack.pop() {
-				match shape {
-					egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
-					egui::Shape::Vec(shapes) => stack.extend(shapes),
-					_ => {}
-				}
+		let ctx = egui::Context::default();
+		let output = ctx.run_ui(
+			egui::RawInput {
+				screen_rect: Some(egui::Rect::from_min_size(
+					egui::Pos2::ZERO,
+					vec2(300.0, 600.0),
+				)),
+				..Default::default()
+			},
+			|ui| {
+				let theme = Theme::new(&design::palette(ui), None);
+				role_chips(ui, &theme, &state, Id(42), &member);
+			},
+		);
+		let mut texts = Vec::new();
+		let mut stack: Vec<_> = output.shapes.iter().map(|clipped| &clipped.shape).collect();
+		while let Some(shape) = stack.pop() {
+			match shape {
+				egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+				egui::Shape::Vec(shapes) => stack.extend(shapes),
+				_ => {}
 			}
-			output.drop_without_applying_deltas();
-			texts
-		};
-		let collapsed = drawn(&[]);
-		assert!(
-			collapsed.iter().any(|text| text.starts_with('+')),
-			"{collapsed:?}"
-		);
-		let expanded = drawn(&[extensions::InterfaceTweak::ExpandedRoles]);
-		assert!(
-			!expanded.iter().any(|text| text.starts_with('+')),
-			"{expanded:?}"
-		);
-		assert_eq!(
-			expanded
-				.iter()
-				.filter(|text| text.starts_with("Synthetic role"))
-				.count(),
-			12
-		);
+		}
+		output.drop_without_applying_deltas();
+		assert!(texts.iter().any(|text| text.starts_with('+')), "{texts:?}");
 	}
 
 	#[test]
@@ -6160,75 +5982,6 @@ mod tests {
 		let public = painted(false);
 		assert!(!public.iter().any(|text| text == "Private Profile"));
 		assert!(public.iter().any(|text| text == "MEMBER SINCE"));
-	}
-
-	/// Checks that the hidden-profile-notes tweak leaves the note section out of profiles.
-	#[test]
-	fn hidden_profile_notes_tweak_leaves_out_the_note() {
-		let ctx = egui::Context::default();
-		let state = test_support::demo_state();
-		let user = state
-			.channels
-			.iter()
-			.find(|channel| channel.kind == 1)
-			.and_then(|channel| channel.recipients.first().cloned())
-			.unwrap();
-		let painted = |hidden: bool| {
-			let view = ProfileView {
-				user: user.id,
-				guild: None,
-				request: 0,
-				loading: false,
-				error: None,
-				data: Some(synthetic(&user, None)),
-			};
-			let mut session = ProfileSession::default();
-			let mut painted = Vec::new();
-			for _ in 0..2 {
-				let output = ctx.run_ui(
-					egui::RawInput {
-						screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
-						..Default::default()
-					},
-					|ui| {
-						tweaks(
-							ui.ctx(),
-							if hidden {
-								&[extensions::InterfaceTweak::HiddenProfileNotes]
-							} else {
-								&[]
-							},
-						);
-						show_with_session(
-							ui,
-							&user,
-							Some(&view),
-							&state,
-							&mut Avatars::default(),
-							&mut None,
-							&mut FormatCache::default(),
-							true,
-							pos2(300.0, 60.0),
-							&mut session,
-						);
-					},
-				);
-				painted.clear();
-				let mut stack: Vec<_> =
-					output.shapes.iter().map(|clipped| &clipped.shape).collect();
-				while let Some(shape) = stack.pop() {
-					match shape {
-						egui::Shape::Text(text) => painted.push(text.galley.job.text.clone()),
-						egui::Shape::Vec(shapes) => stack.extend(shapes),
-						_ => {}
-					}
-				}
-				output.drop_without_applying_deltas();
-			}
-			painted
-		};
-		assert!(painted(false).iter().any(|text| text == "NOTE"));
-		assert!(!painted(true).iter().any(|text| text == "NOTE"));
 	}
 
 	#[test]

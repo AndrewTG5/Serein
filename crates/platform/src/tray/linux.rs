@@ -76,15 +76,7 @@ impl Tray {
 				pixel[2] = 255;
 				pixel.rotate_right(1); // StatusNotifier pixmaps use ARGB, not RGBA.
 			}
-			// Flatpak exports `{FLATPAK_ID}-symbolic` into the host theme. A native
-			// package exports `serein-symbolic`. Anything else leaves the name empty
-			// so the host uses the pixmap: Quickshell prefers IconName and substitutes
-			// an opaque missing icon when the name is absent, and Omarchy then masks
-			// every `*-symbolic` icon into a solid square.
-			let flatpak_id = std::env::var("FLATPAK_ID").ok();
-			let flatpak_id = flatpak_id.as_deref().filter(|id| !id.is_empty());
-			let native_installed = flatpak_id.is_none() && native_symbolic_icon_installed();
-			let icon_name = symbolic_icon_name(flatpak_id, native_installed);
+			let icon_name = native_symbolic_icon_installed().then(|| ICON_NAME.to_owned());
 			let theme_path = icon_name
 				.as_deref()
 				.and_then(write_symbolic_icon)
@@ -186,20 +178,9 @@ impl Tray {
 	}
 }
 
-/// Symbolic icon name; GNOME's AppIndicator extension and Plasma recolor these to match the
-/// panel, so the tray mark follows the shell's own foreground colour like a native icon.
+/// Symbolic icon name; Plasma recolors these to match the panel, so the tray mark follows
+/// the shell's own foreground colour like a native icon.
 const ICON_NAME: &str = "serein-symbolic";
-
-/// Name advertised on the StatusNotifier item.
-///
-/// A Flatpak id is used only when it is a safe icon name. An invalid id does not fall
-/// back to the native name: the sandbox does not install that icon on the host.
-fn symbolic_icon_name(flatpak_id: Option<&str>, native_installed: bool) -> Option<String> {
-	if let Some(id) = flatpak_id {
-		return safe_icon_id(id).map(|id| format!("{id}-symbolic"));
-	}
-	native_installed.then(|| ICON_NAME.to_owned())
-}
 
 fn safe_icon_id(id: &str) -> Option<&str> {
 	if id.is_empty() || id.len() > 120 || id.contains("..") {
@@ -285,11 +266,11 @@ fn recolorable_svg(mark: &str) -> String {
 		"fill=\"#fff\"",
 		"fill=\"currentColor\" class=\"ColorScheme-Text\"",
 	)
-	.replacen(
-		"<path",
-		"<style id=\"current-color-scheme\" type=\"text/css\">.ColorScheme-Text { color: #bebebe; }</style>\n<path",
-		1,
-	)
+		.replacen(
+			"<path",
+			"<style id=\"current-color-scheme\" type=\"text/css\">.ColorScheme-Text { color: #bebebe; }</style>\n<path",
+			1,
+		)
 }
 
 struct Item {
@@ -369,50 +350,5 @@ impl ksni::Tray for Item {
 	fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
 		self.events.push(Event::Unavailable);
 		false
-	}
-}
-
-#[cfg(test)]
-mod tests {
-	use super::symbolic_icon_name;
-
-	#[test]
-	fn flatpak_id_selects_the_exported_symbolic_icon() {
-		assert_eq!(
-			symbolic_icon_name(Some("cz.viceverse.serein"), false).as_deref(),
-			Some("cz.viceverse.serein-symbolic")
-		);
-		// An installed native icon must not replace a valid Flatpak id.
-		assert_eq!(
-			symbolic_icon_name(Some("cz.viceverse.serein"), true).as_deref(),
-			Some("cz.viceverse.serein-symbolic")
-		);
-	}
-
-	#[test]
-	fn unsafe_flatpak_id_does_not_fall_back_to_the_native_name() {
-		for id in [
-			"",
-			".hidden",
-			"../outside",
-			"a/b",
-			"a..b",
-			"-flag",
-			"has space",
-			"a\nb",
-		] {
-			assert_eq!(symbolic_icon_name(Some(id), true), None, "{id}");
-		}
-		let long = "a".repeat(121);
-		assert_eq!(symbolic_icon_name(Some(&long), true), None);
-	}
-
-	#[test]
-	fn unpackaged_run_uses_the_pixmap_unless_the_native_icon_is_installed() {
-		assert_eq!(symbolic_icon_name(None, false), None);
-		assert_eq!(
-			symbolic_icon_name(None, true).as_deref(),
-			Some("serein-symbolic")
-		);
 	}
 }

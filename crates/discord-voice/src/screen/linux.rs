@@ -2,7 +2,7 @@
 use super::{
 	AudioChunk, EncodedFrame, MAX_ENCODED_BYTES, Settings, SourceId, audio_linux, encode_pixels,
 	encoder,
-	gstreamer::{self as capture, Capture, Gpu, Mode},
+	gstreamer::{self as capture, Capture, Mode},
 	portal_linux::Portal,
 	preview_frame,
 };
@@ -13,91 +13,10 @@ use ::gstreamer as gst;
 /// it, which separates a desktop that stopped drawing from a pipeline we held back.
 const SLOW_PICTURES: u32 = 2;
 
-pub(super) fn x11_session() -> bool {
-	std::env::var_os("XDG_SESSION_TYPE").is_some_and(|value| value == "x11")
-		&& std::env::var_os("WAYLAND_DISPLAY").is_none()
-		&& std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty())
-}
-
-fn niri_desktop(desktop: &str) -> bool {
-	desktop
-		.split(':')
-		.any(|name| name.eq_ignore_ascii_case("niri"))
-}
-
-/// Niri 26.04 leaves SPA header PTS at zero, which GstBaseSrc preserves (plus
-/// its startup offset) even with do-timestamp=true. Both videorate branches then
-/// discard subsequent pictures. Timestamp at arrival, before either branch.
-/// Only buffer metadata is made writable; pixel memory remains shared.
-pub(super) fn timestamp_niri_frames(source: &gst::Element) -> Result<(), &'static str> {
-	let weak = source.downgrade();
-	source
-		.static_pad("src")
-		.ok_or("Screen capture source has no output")?
-		.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
-			if let Some(time) = weak
-				.upgrade()
-				.and_then(|source| source.current_running_time())
-				&& let Some(gst::PadProbeData::Buffer(buffer)) = &mut info.data
-			{
-				let buffer = buffer.make_mut();
-				buffer.set_pts(time);
-				buffer.set_dts(time);
-			}
-			gst::PadProbeReturn::Ok
-		});
-	Ok(())
-}
-
 fn note(event: &str, value: &str) {
 	if std::env::var_os("SEREIN_VOICE_DIAGNOSTICS").is_some_and(|set| set == "1") {
 		eprintln!("[Serein voice Screen] {event}={value}");
 	}
-}
-
-/// Pick the encoder family before the first portal stream is opened. A mode that cannot
-/// negotiate the portal's DMA-BUF formats leaves that stream without pictures, so every
-/// later mode on the same session is silent: the attempt order has to suit the GPU.
-fn gpu() -> Gpu {
-	let mut va = false;
-	let mut nvidia = false;
-	let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
-		return Gpu::Other;
-	};
-	for entry in entries.flatten() {
-		let name = entry.file_name();
-		let name = name.to_string_lossy();
-		// `card0` is a device; `card0-DP-1` is a connector.
-		if !name.starts_with("card") || name.contains('-') {
-			continue;
-		}
-		let Ok(vendor) = std::fs::read_to_string(entry.path().join("device/vendor")) else {
-			continue;
-		};
-		match vendor.trim() {
-			// Intel and AMD expose VA-API through the compositor's render device.
-			"0x8086" | "0x1002" => va = true,
-			"0x10de" => nvidia = true,
-			_ => {}
-		}
-	}
-	if va {
-		Gpu::Va
-	} else if nvidia {
-		Gpu::Nvidia
-	} else {
-		Gpu::Other
-	}
-}
-
-/// xdg-desktop-portal-cosmic offers only DMA-BUF and stops a stream whose first attempt
-/// cannot negotiate it, so a COSMIC session has to start with a copy-based mode.
-fn cosmic_session() -> bool {
-	std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
-		desktop
-			.split(':')
-			.any(|name| name.eq_ignore_ascii_case("COSMIC"))
-	})
 }
 
 use gst::prelude::*;
@@ -110,16 +29,6 @@ use std::{
 	},
 	time::{Duration, Instant},
 };
-
-pub(super) fn x11_source(cursor: bool) -> Result<gst::Element, &'static str> {
-	// winit initializes Xlib threading when opening the desktop's X11 connection,
-	// before this source is started by the capture worker.
-	gst::ElementFactory::make("ximagesrc")
-		.property("show-pointer", cursor)
-		.property("use-damage", false)
-		.build()
-		.map_err(|_| "X11 capture requires the GStreamer Good plugins (gst-plugins-good)")
-}
 
 #[allow(clippy::too_many_arguments)] // The existing worker's bounded media outputs.
 pub(super) fn run(
@@ -137,8 +46,7 @@ pub(super) fn run(
 	captured: Arc<AtomicBool>,
 	wake: &impl Fn(),
 ) -> Result<(), &'static str> {
-	let direct = settings.source == SourceId::X11Desktop && x11_session();
-	if (!direct && settings.source != SourceId::Portal) || !settings.valid() {
+	if settings.source != SourceId::Portal || !settings.valid() {
 		return Err("Choose a source with the Linux screen picker");
 	}
 	gst::init().map_err(|_| "GStreamer is unavailable")?;
@@ -148,17 +56,13 @@ pub(super) fn run(
 		.build()
 		.map_err(|_| "Could not start the screen picker")?;
 	runtime.block_on(async {
-		let mut portal = if direct {
-			None
-		} else {
-			Some(Portal::open(settings.cursor, &stop).await?)
-		};
+		let mut portal = Portal::open(settings.cursor, &stop).await?;
 		// The quality row chose a bound before the pick; size the picture to the picked
 		// stream, never upscaling it. The portal's optional `size` is in compositor
-		// (logical) coordinates and xdg-desktop-portal-hyprland omits it, so it is only a
-		// first guess: the source's negotiated caps, in pixels, decide below.
+		// (logical) coordinates, so it is only a first guess: the source's negotiated caps,
+		// in pixels, decide below.
 		let bound = settings;
-		let mut source_size = portal.as_ref().and_then(|portal| portal.size);
+		let mut source_size = portal.size;
 		let mut settings =
 			source_size.map_or(bound, |(width, height)| bound.fitted_to(width, height));
 		// Whether `source_size` came from the caps, so later changes are window resizes.
@@ -178,48 +82,34 @@ pub(super) fn run(
 				})
 				.transpose()?;
 			let mut mode_index = 0;
-			let modes = Mode::order(gpu(), cosmic_session());
+			let modes = Mode::ALL;
 			let mut noted_capture = false;
 			while let Some(&mode) = modes.get(mode_index) {
 				mode_index += 1;
 				if stop.load(Ordering::Acquire) || send.is_closed() {
 					return Ok(());
 				}
-				if portal.as_mut().is_some_and(Portal::is_closed) {
+				if portal.is_closed() {
 					return Err("The desktop stopped screen sharing");
 				}
-				let mut remote = None;
-				let source = if let Some(portal) = &mut portal {
-					let source = gst::ElementFactory::make("pipewiresrc").build().map_err(
-						|_| "Install the GStreamer PipeWire plugin to share your screen",
-					)?;
-					remote = Some(portal.open_remote(&stop).await?);
-					source.set_property(
-						"fd",
-						remote.as_ref().expect("portal remote opened").as_raw_fd(),
-					);
-					if let Some(serial) = portal
-						.pipewire_serial
-						.filter(|_| source.find_property("target-object").is_some())
-					{
-						source.set_property("target-object", serial.to_string());
-					} else {
-						source.set_property("path", portal.node_id.to_string());
-					}
-					source.set_property("do-timestamp", true);
-					if std::env::var("XDG_CURRENT_DESKTOP")
-						.is_ok_and(|desktop| niri_desktop(&desktop))
-					{
-						timestamp_niri_frames(&source)?;
-					}
-					// Damage-driven desktops still need a fresh IDR when a viewer joins an idle screen.
-					source.set_property("keepalive-time", 1000i32);
-					source.set_property("min-buffers", 2i32);
-					source.set_property("max-buffers", 4i32);
-					source
+				let source = gst::ElementFactory::make("pipewiresrc")
+					.build()
+					.map_err(|_| "Install the GStreamer PipeWire plugin to share your screen")?;
+				let remote = portal.open_remote(&stop).await?;
+				source.set_property("fd", remote.as_raw_fd());
+				if let Some(serial) = portal
+					.pipewire_serial
+					.filter(|_| source.find_property("target-object").is_some())
+				{
+					source.set_property("target-object", serial.to_string());
 				} else {
-					x11_source(settings.cursor)?
-				};
+					source.set_property("path", portal.node_id.to_string());
+				}
+				source.set_property("do-timestamp", true);
+				// Damage-driven desktops still need a fresh IDR when a viewer joins an idle screen.
+				source.set_property("keepalive-time", 1000i32);
+				source.set_property("min-buffers", 2i32);
+				source.set_property("max-buffers", 4i32);
 				let probe = source.clone();
 				let capacity = send.clone();
 				keyframe.store(true, Ordering::Release);
@@ -259,7 +149,7 @@ pub(super) fn run(
 					if stop.load(Ordering::Acquire) || send.is_closed() {
 						return Ok(());
 					}
-					if portal.as_mut().is_some_and(Portal::is_closed) {
+					if portal.is_closed() {
 						return Err("The desktop stopped screen sharing");
 					}
 					// Application audio is an extra, not the share itself. If its worker stops,
@@ -278,9 +168,7 @@ pub(super) fn run(
 					// negotiation never delivers one, so it falls back to the stream's caps.
 					// One failure snapshot decides both the retry size and the exit below.
 					let failed = pipeline.failed();
-					let negotiated = if direct {
-						None
-					} else if mode.applies_crop() {
+					let negotiated = if mode.applies_crop() {
 						pipeline
 							.visible_size()
 							.or_else(|| negotiated_size(&probe).filter(|_| failed))
@@ -526,9 +414,7 @@ pub(super) fn run(
 		ready.store(false, Ordering::Release);
 		stop.store(true, Ordering::Release);
 		drop(send);
-		if let Some(portal) = portal {
-			portal.close().await;
-		}
+		portal.close().await;
 		// Revoke the portal before waiting for a possibly blocked native audio driver.
 		drop(audio);
 		result

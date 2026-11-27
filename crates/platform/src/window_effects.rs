@@ -4,12 +4,8 @@ use winit::window::Window;
 
 #[cfg(target_os = "windows")]
 mod dwm;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(target_os = "linux")]
 mod wayland;
-#[cfg(target_os = "linux")]
-mod x11;
 
 /// Whether Windows visual styles are on. With them off (the classic look) native windows are
 /// square, so Serein's window should not ask DWM for rounded corners either.
@@ -21,8 +17,6 @@ pub fn visual_styles() -> bool {
 pub struct Blur {
 	#[cfg(target_os = "linux")]
 	wayland: Option<wayland::Blur>,
-	#[cfg(target_os = "macos")]
-	macos: Option<macos::Blur>,
 	native_enabled: bool,
 	#[cfg(target_os = "windows")]
 	decorated: bool,
@@ -36,8 +30,6 @@ impl Blur {
 		Self {
 			#[cfg(target_os = "linux")]
 			wayland: wayland::Blur::new(&window),
-			#[cfg(target_os = "macos")]
-			macos: macos::Blur::new(&window),
 			native_enabled: false,
 			#[cfg(target_os = "windows")]
 			decorated: window.is_decorated(),
@@ -86,26 +78,8 @@ impl Blur {
 			});
 		}
 		#[cfg(target_os = "linux")]
-		{
-			use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-			if matches!(
-				self.window.window_handle().map(|h| h.as_raw()),
-				Ok(RawWindowHandle::Xlib(_))
-			) {
-				if let Err(error) = x11::set_blur(&self.window, enabled) {
-					eprintln!("Window blur: {error}");
-				}
-			} else {
-				self.window.set_blur(enabled);
-			}
-		}
-		#[cfg(target_os = "macos")]
-		if let Some(macos) = &self.macos {
-			macos.set_enabled(enabled);
-		} else {
-			self.window.set_blur(enabled);
-		}
-		#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+		self.window.set_blur(enabled);
+		#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 		self.window.set_blur(enabled);
 	}
 }

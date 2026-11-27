@@ -1,4 +1,4 @@
-//! Remappable application shortcuts and the device-local global push-to-talk binding.
+//! Remappable application shortcuts (active while Serein is focused).
 use crate::design;
 use egui::{Event, InputState, Key, Modifiers, RichText};
 use model::{CustomBinding, KeyChord, KeybindAction, Keybinds};
@@ -55,7 +55,6 @@ pub(super) fn show(
 	ui: &mut egui::Ui,
 	bindings: &mut Keybinds,
 	capturing: &mut Option<CaptureTarget>,
-	global_status: &str,
 ) {
 	section(
 		ui,
@@ -97,7 +96,7 @@ pub(super) fn show(
 		bindings,
 		capturing,
 	);
-	show_voice(ui, bindings, capturing, global_status);
+	show_voice(ui, bindings, capturing);
 	ui.add_space(10.0);
 	custom_section(ui, bindings, capturing);
 }
@@ -106,9 +105,7 @@ pub(super) fn show_voice(
 	ui: &mut egui::Ui,
 	bindings: &mut Keybinds,
 	capturing: &mut Option<CaptureTarget>,
-	global_status: &str,
 ) {
-	let colors = design::palette(ui);
 	voice_section(ui, bindings, capturing);
 	ui.add_space(10.0);
 	let mut release = bindings
@@ -123,21 +120,6 @@ pub(super) fn show_voice(
 		" ms",
 	);
 	bindings.push_to_talk_release_ms = release;
-	ui.add_space(10.0);
-	ui.label(design::eyebrow(
-		ui,
-		crate::i18n::translate("keybinds-show-voice-global-availability"),
-		colors.muted,
-	));
-	design::switch(
-		ui,
-		"keybinds-show-voice-enable-global-keybinds",
-		Some("keybinds-show-voice-use-voice-shortcuts-while-another-app-is-focused-when-off"),
-		&mut bindings.global_enabled,
-	);
-	if bindings.global_enabled {
-		design::hint(ui, global_status);
-	}
 	capture(ui, bindings, capturing);
 }
 
@@ -305,13 +287,6 @@ fn row(
 			egui::Layout::left_to_right(egui::Align::Center),
 			|ui| {
 				ui.label(action.label());
-				if action.is_global() && bindings.global_enabled {
-					ui.label(
-						RichText::new(crate::i18n::translate("keybinds-row-global"))
-							.size(10.0)
-							.color(colors.accent),
-					);
-				}
 				if let Some(msg) = &conflict_text {
 					let text_color = colors.danger.gamma_multiply(fade_alpha);
 					ui.add_space(6.0);
@@ -435,13 +410,6 @@ fn custom_row(
 							);
 						}
 					});
-				if action.is_global() && bindings.global_enabled {
-					ui.label(
-						RichText::new(crate::i18n::translate("keybinds-row-global"))
-							.size(10.0)
-							.color(colors.accent),
-					);
-				}
 				if let Some(msg) = &conflict_text {
 					let text_color = colors.danger.gamma_multiply(fade_alpha);
 					ui.add_space(6.0);
@@ -598,27 +566,13 @@ pub(crate) fn down(input: &InputState, chord: &KeyChord) -> bool {
 fn chord_parts(chord: &KeyChord) -> Vec<String> {
 	let mut parts: Vec<String> = Vec::new();
 	if chord.modifiers & model::keybinds::PRIMARY != 0 {
-		parts.push(
-			if cfg!(target_os = "macos") {
-				"⌘"
-			} else {
-				"Ctrl"
-			}
-			.into(),
-		);
+		parts.push("Ctrl".into());
 	}
 	if chord.modifiers & model::keybinds::CTRL != 0 {
 		parts.push("Ctrl".into());
 	}
 	if chord.modifiers & model::keybinds::ALT != 0 {
-		parts.push(
-			if cfg!(target_os = "macos") {
-				"⌥"
-			} else {
-				"Alt"
-			}
-			.into(),
-		);
+		parts.push("Alt".into());
 	}
 	if chord.modifiers & model::keybinds::SHIFT != 0 {
 		parts.push("Shift".into());
@@ -947,11 +901,7 @@ mod tests {
 		assert!(bindings.is_valid());
 		assert_eq!(
 			chord_parts(bindings.chord(KeybindAction::SwitchConversation)).join(" + "),
-			if cfg!(target_os = "macos") {
-				"⌘ + K"
-			} else {
-				"Ctrl + K"
-			}
+			"Ctrl + K"
 		);
 		let ctx = egui::Context::default();
 		let mut down_without_consuming = false;

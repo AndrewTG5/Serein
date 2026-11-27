@@ -38,19 +38,11 @@ impl KWin {
 			return None;
 		}
 		let runtime = tokio::runtime::Handle::try_current().ok()?;
-		let mut dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-		// A Flatpak's process IDs are namespaced, so match its Wayland app ID instead. Its
-		// per-app runtime directory is the only one KWin can read at the same path.
-		let target = match std::env::var("FLATPAK_ID") {
-			Ok(id) if valid_app_id(&id) => {
-				dir = dir.join("app").join(&id);
-				Target::App(id)
-			}
-			_ => Target::Pid(std::process::id()),
-		};
+		let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+		let pid = std::process::id();
 		let (desired, changes) = watch::channel(State::Shown);
 		let available = Arc::new(AtomicBool::new(false));
-		runtime.spawn(worker(changes, available.clone(), dir, target));
+		runtime.spawn(worker(changes, available.clone(), dir, pid));
 		Some(Self { desired, available })
 	}
 
@@ -64,28 +56,9 @@ impl KWin {
 	}
 }
 
-enum Target {
-	Pid(u32),
-	App(String),
-}
-
-fn valid_app_id(id: &str) -> bool {
-	id.len() <= 255
-		&& id.starts_with(|first: char| first.is_ascii_alphanumeric())
-		&& id
-			.bytes()
-			.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-}
-
 /// Supports both the KWin 6 (`windowList`, `activeWindow`, `desktops`) and KWin 5 APIs.
-fn script(state: State, target: &Target) -> String {
-	let matches = match target {
-		Target::Pid(pid) => format!("w.pid === {pid}"),
-		Target::App(id) => {
-			let id = serde_json::to_string(id).unwrap_or_default();
-			format!("w.desktopFileName === {id} || String(w.resourceClass) === {id}")
-		}
-	};
+fn script(state: State, pid: u32) -> String {
+	let matches = format!("w.pid === {pid}");
 	let action = match state {
 		State::Hidden => "skip(w, true); w.minimized = true;",
 		State::Minimized => "skip(w, false); w.minimized = true;",
@@ -119,9 +92,9 @@ async fn worker(
 	mut changes: watch::Receiver<State>,
 	available: Arc<AtomicBool>,
 	dir: PathBuf,
-	target: Target,
+	pid: u32,
 ) {
-	let name = format!("serein-tray-{}", std::process::id());
+	let name = format!("serein-tray-{pid}");
 	let paths = [State::Shown, State::Hidden, State::Minimized]
 		.map(|state| dir.join(format!("{name}-{}.js", state as u8)));
 	let connected = tokio::time::timeout(TIMEOUT, async {
@@ -133,7 +106,7 @@ async fn worker(
 			.into_iter()
 			.zip(&paths)
 		{
-			std::fs::write(path, script(state, &target))?;
+			std::fs::write(path, script(state, pid))?;
 		}
 		Ok::<_, Error>((bus, scripting))
 	})
@@ -201,15 +174,10 @@ mod tests {
 
 	#[test]
 	fn scripts_match_this_window_only() {
-		let pid = script(State::Hidden, &Target::Pid(42));
+		let pid = script(State::Hidden, 42);
 		assert!(pid.contains("w.pid === 42"));
 		assert!(pid.contains("skip(w, true); w.minimized = true;"));
-		let app = script(State::Shown, &Target::App("cz.viceverse.serein".into()));
-		assert!(app.contains("w.desktopFileName === \"cz.viceverse.serein\""));
-		assert!(app.contains("workspace.activeWindow = w"));
-		assert!(valid_app_id("cz.viceverse.serein"));
-		assert!(!valid_app_id("../x"));
-		assert!(!valid_app_id(".."));
-		assert!(!valid_app_id("a\"b"));
+		let shown = script(State::Shown, 42);
+		assert!(shown.contains("workspace.activeWindow = w"));
 	}
 }

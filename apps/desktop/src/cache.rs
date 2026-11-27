@@ -61,8 +61,6 @@ pub enum Operation {
 	SaveThemeVariant(Option<String>),
 	LoadReadingPreferences,
 	SaveReadingPreferences(model::ReadingPreferences),
-	LoadGameActivity,
-	SaveGameActivity(bool),
 	LoadMinimizeToTray,
 	SaveMinimizeToTray(bool),
 	LoadDrafts,
@@ -113,8 +111,6 @@ pub enum Outcome {
 	Appearance(Appearance, Option<String>),
 	ReadingPreferences(Result<model::ReadingPreferences, StoreError>),
 	ReadingPreferencesSaved(Result<(), StoreError>),
-	GameActivity(Result<bool, StoreError>),
-	GameActivitySaved(Result<(), StoreError>),
 	MinimizeToTray(Result<bool, StoreError>),
 	MinimizeToTraySaved(Result<(), StoreError>),
 	Drafts(BTreeMap<Id, String>),
@@ -496,18 +492,6 @@ fn execute(
 				Err(error) => Err(*error),
 			});
 		}
-		Operation::LoadGameActivity => {
-			return Outcome::GameActivity(match store {
-				Ok(store) => store.game_activity_enabled(),
-				Err(error) => Err(*error),
-			});
-		}
-		Operation::SaveGameActivity(value) => {
-			return Outcome::GameActivitySaved(match store {
-				Ok(store) => store.save_game_activity_enabled(*value),
-				Err(error) => Err(*error),
-			});
-		}
 		Operation::LoadReadingPreferences => {
 			return Outcome::ReadingPreferences(match store {
 				Ok(store) => store.reading_preferences(),
@@ -573,8 +557,6 @@ fn execute(
 		| Operation::SaveAppPreferences(_)
 		| Operation::LoadReadingPreferences
 		| Operation::SaveReadingPreferences(_)
-		| Operation::LoadGameActivity
-		| Operation::SaveGameActivity(_)
 		| Operation::LoadMinimizeToTray
 		| Operation::SaveMinimizeToTray(_)
 		| Operation::LoadAccountPresences
@@ -592,8 +574,6 @@ fn execute(
 			| Operation::SaveAppPreferences(_)
 			| Operation::LoadReadingPreferences
 			| Operation::SaveReadingPreferences(_)
-			| Operation::LoadGameActivity
-			| Operation::SaveGameActivity(_)
 			| Operation::LoadMinimizeToTray
 			| Operation::SaveMinimizeToTray(_)
 			| Operation::LoadAccountPresences
@@ -948,51 +928,6 @@ mod tests {
 			),
 			Outcome::MinimizeToTraySaved(Err(StoreError::Unavailable))
 		));
-
-		{
-			let safety = HistorySafety::default();
-			safety.block();
-			let mut store = Ok(LocalStore::open(std::path::Path::new(":memory:")).unwrap());
-			assert!(matches!(
-				execute(&mut store, &safety, Id(0), 0, Operation::LoadGameActivity),
-				Outcome::GameActivity(Ok(false))
-			));
-			assert!(matches!(
-				execute(
-					&mut store,
-					&safety,
-					Id(0),
-					0,
-					Operation::SaveGameActivity(true)
-				),
-				Outcome::GameActivitySaved(Ok(()))
-			));
-			assert!(matches!(
-				execute(&mut store, &safety, Id(9), 0, Operation::LoadGameActivity),
-				Outcome::GameActivity(Ok(true))
-			));
-			let mut unavailable = Err(StoreError::Unavailable);
-			assert!(matches!(
-				execute(
-					&mut unavailable,
-					&safety,
-					Id(0),
-					0,
-					Operation::LoadGameActivity
-				),
-				Outcome::GameActivity(Err(StoreError::Unavailable))
-			));
-			assert!(matches!(
-				execute(
-					&mut unavailable,
-					&safety,
-					Id(0),
-					0,
-					Operation::SaveGameActivity(false)
-				),
-				Outcome::GameActivitySaved(Err(StoreError::Unavailable))
-			));
-		}
 
 		{
 			let safety = HistorySafety::default();

@@ -14,7 +14,6 @@ demo = ["dep:test-support", "ui/demo"]
 
 [dependencies]
 diagnostics.workspace = true
-extensions.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 discord-voice.workspace = true
@@ -27,7 +26,6 @@ discord-gateway.workspace = true
 discord-protocol.workspace = true
 test-support = { workspace = true, optional = true }
 tokio.workspace = true
-tokio-tungstenite.workspace = true
 futures-util.workspace = true
 zeroize.workspace = true
 qrcodegen.workspace = true
@@ -40,9 +38,6 @@ getrandom.workspace = true
 url.workspace = true
 time = { workspace = true, features = ["local-offset"] }
 sha2 = "=0.10.9"
-md4 = "=0.10.2"
-semver = "=1.0.28"
-zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2"] }
 cpal = { version = "=0.18.2", default-features = false }
 rtrb = "=0.4.0"
 symphonia = { version = "=0.6.1", default-features = false, features = ["mp3", "pcm", "wav", "ogg", "vorbis", "isomp4", "aac", "alac", "flac"] }
@@ -59,8 +54,6 @@ fontique = { version = "=0.11.1", default-features = false, features = ["system"
 log = { version = "=0.4.35", features = ["release_max_level_off"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Use Adwaita decorations when the Wayland compositor does not provide a frame (GNOME).
-winit = { workspace = true, features = ["wayland-csd-adwaita"] }
 # Native Wayland clipboard so copied files paste without an XWayland bridge.
 arboard = { version = "=3.7.0", features = ["wayland-data-control"] }
 # Media playback sizes PulseAudio buffers itself; voice already selects this host.
@@ -69,9 +62,6 @@ cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"
 [target.'cfg(target_os = "windows")'.dependencies]
 # Already built for eframe; maximizes the hidden startup window without flashing it.
 egui-winit.workspace = true
-
-[build-dependencies]
-find-msvc-tools = "=0.1.12"
 
 [dev-dependencies]
 test-support.workspace = true

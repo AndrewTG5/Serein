@@ -5,7 +5,6 @@
 fn profile() -> (wreq_util::Profile, wreq_util::Platform) {
 	use wreq_util::{Platform, Profile};
 	let platform = match std::env::consts::OS {
-		"macos" => Platform::MacOS,
 		"windows" => Platform::Windows,
 		_ => Platform::Linux,
 	};

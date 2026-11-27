@@ -10,7 +10,6 @@ demo = []
 
 [dependencies]
 diagnostics.workspace = true
-extensions.workspace = true
 egui = { workspace = true, features = ["bytemuck"] }
 bytemuck = "=1.25.2"
 model.workspace = true
@@ -32,10 +31,6 @@ test-support.workspace = true
 
 [lints]
 workspace = true
-
-[[test]]
-name = "own_activity"
-required-features = ["demo"]
 
 [[example]]
 name = "account_presence"

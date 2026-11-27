@@ -12,13 +12,10 @@ mod recovery_tests;
 pub mod remote_auth;
 mod thread_events;
 mod voice;
-#[cfg(debug_assertions)]
-pub use activity::debug_spotify_check;
 use client_core::{
 	Event, MAX_NAV,
 	auth::{Failure, SessionSecret},
 };
-pub use discord_protocol::activity_sessions::Observation as ActivityObservation;
 use discord_protocol::*;
 use futures_util::{SinkExt, StreamExt};
 use model::{Freshness, Id, Member, MemberList};
@@ -1425,22 +1422,17 @@ pub async fn run_with_voice(
 	)
 	.await
 }
-/// Publishes the latest bounded game activity and session presence after READY/RESUMED.
-/// The documented wire shape does not establish normal-user compatibility.
-#[allow(clippy::type_complexity)]
+/// Publishes the latest session presence after READY/RESUMED.
 pub async fn run_with_activity(
 	secret: Arc<SessionSecret>,
 	initial_url: String,
 	subscriptions: watch::Receiver<Option<MemberSubscription>>,
 	controls: mpsc::Receiver<client_core::voice::Command>,
 	activity: (
-		watch::Receiver<Option<discord_protocol::rpc::Activity>>,
 		watch::Receiver<model::OwnPresence>,
 		watch::Receiver<[Option<client_core::member_search::Request>; 2]>,
-		watch::Receiver<Option<discord_protocol::spotify::Activity>>,
 		watch::Receiver<bool>,
 	),
-	observe: impl Fn(ActivityObservation) -> Result<(), Failure> + Sync,
 	emit: impl Fn(Event) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
 	run_inner(
@@ -1449,12 +1441,9 @@ pub async fn run_with_activity(
 		subscriptions,
 		controls,
 		Some(ActivityInput {
-			receiver: activity.0,
-			own_presence: activity.1,
-			member_queries: activity.2,
-			spotify: activity.3,
-			afk: activity.4,
-			observe: &observe,
+			own_presence: activity.0,
+			member_queries: activity.1,
+			afk: activity.2,
 		}),
 		emit,
 		#[cfg(test)]
@@ -1464,7 +1453,7 @@ pub async fn run_with_activity(
 }
 /// Runs the gateway with immediate recovery of an established session. The notification
 /// stores one pending request and preserves RESUME; writes and voice joins are never replayed.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub async fn run_with_activity_recovery(
 	secret: Arc<SessionSecret>,
 	initial_url: String,
@@ -1472,13 +1461,10 @@ pub async fn run_with_activity_recovery(
 	controls: mpsc::Receiver<client_core::voice::Command>,
 	reconnect: Arc<Notify>,
 	activity: (
-		watch::Receiver<Option<discord_protocol::rpc::Activity>>,
 		watch::Receiver<model::OwnPresence>,
 		watch::Receiver<[Option<client_core::member_search::Request>; 2]>,
-		watch::Receiver<Option<discord_protocol::spotify::Activity>>,
 		watch::Receiver<bool>,
 	),
-	observe: impl Fn(ActivityObservation) -> Result<(), Failure> + Sync,
 	report: impl Fn(Report) + Sync,
 	emit: impl Fn(Event) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
@@ -1488,12 +1474,9 @@ pub async fn run_with_activity_recovery(
 		subscriptions,
 		controls,
 		Some(ActivityInput {
-			receiver: activity.0,
-			own_presence: activity.1,
-			member_queries: activity.2,
-			spotify: activity.3,
-			afk: activity.4,
-			observe: &observe,
+			own_presence: activity.0,
+			member_queries: activity.1,
+			afk: activity.2,
 		}),
 		Some(&reconnect),
 		&report,
@@ -1503,20 +1486,17 @@ pub async fn run_with_activity_recovery(
 	)
 	.await
 }
-struct ActivityInput<'a> {
-	spotify: watch::Receiver<Option<discord_protocol::spotify::Activity>>,
+struct ActivityInput {
 	member_queries: watch::Receiver<[Option<client_core::member_search::Request>; 2]>,
-	receiver: watch::Receiver<Option<discord_protocol::rpc::Activity>>,
 	own_presence: watch::Receiver<model::OwnPresence>,
 	afk: watch::Receiver<bool>,
-	observe: &'a (dyn Fn(ActivityObservation) -> Result<(), Failure> + Sync),
 }
 async fn run_inner(
 	secret: Arc<SessionSecret>,
 	initial_url: String,
 	subscriptions: watch::Receiver<Option<MemberSubscription>>,
 	voice_controls: mpsc::Receiver<client_core::voice::Command>,
-	activity: Option<ActivityInput<'_>>,
+	activity: Option<ActivityInput>,
 	emit: impl Fn(Event) -> Result<(), Failure>,
 	#[cfg(test)] test_endpoint: Option<&str>,
 ) -> Result<(), Failure> {
@@ -1543,7 +1523,7 @@ async fn run_recoverable(
 	initial_url: String,
 	mut subscriptions: watch::Receiver<Option<MemberSubscription>>,
 	mut voice_controls: mpsc::Receiver<client_core::voice::Command>,
-	activity: Option<ActivityInput<'_>>,
+	activity: Option<ActivityInput>,
 	reconnect: Option<&Notify>,
 	report: &(dyn Fn(Report) + Sync),
 	emit: impl Fn(Event) -> Result<(), Failure>,
@@ -1551,14 +1531,10 @@ async fn run_recoverable(
 ) -> Result<(), Failure> {
 	let initial_url = validated_url(&initial_url)?;
 	let activity_enabled = activity.is_some();
-	let ignore_observation = |_| Ok(());
 	let mut activity = activity.unwrap_or_else(|| ActivityInput {
-		receiver: watch::channel(None).1,
-		spotify: watch::channel(None).1,
 		member_queries: watch::channel(Default::default()).1,
 		own_presence: watch::channel(model::OwnPresence::default()).1,
 		afk: watch::channel(false).1,
-		observe: &ignore_observation,
 	});
 	let site = SiteCell::default();
 	// A sink that refused an event would refuse the replayed session too.
@@ -1642,7 +1618,7 @@ async fn run_session(
 	initial_url: &str,
 	subscriptions: &mut watch::Receiver<Option<MemberSubscription>>,
 	voice_controls: &mut mpsc::Receiver<client_core::voice::Command>,
-	activity: &mut ActivityInput<'_>,
+	activity: &mut ActivityInput,
 	activity_enabled: bool,
 	reconnect: Option<&Notify>,
 	established: &mut bool,
@@ -1651,23 +1627,14 @@ async fn run_session(
 	emit: &impl Fn(Event) -> Result<(), Failure>,
 	#[cfg(test)] test_endpoints: Option<(&str, &str)>,
 ) -> Result<(), Failure> {
-	let mut activity_open = activity_enabled;
 	let mut presence_open = activity_enabled;
 	let mut afk_open = activity_enabled;
-	let mut spotify_open = activity_enabled;
 	let ActivityInput {
-		receiver: activity,
-		spotify,
 		member_queries,
 		own_presence,
 		afk,
-		observe,
 	} = activity;
-	let observe = *observe;
-	let mut last_observation = None;
 	let mut outgoing_activity = activity::Pending::default();
-	outgoing_activity.update(&activity.borrow_and_update())?;
-	outgoing_activity.update_spotify(&spotify.borrow_and_update())?;
 	outgoing_activity.update_presence(&own_presence.borrow_and_update())?;
 	outgoing_activity.update_afk(*afk.borrow_and_update());
 	let mut member_diagnostics = Diagnostics::new(
@@ -1857,10 +1824,6 @@ async fn run_session(
 		outgoing_activity.reconnect();
 		loop {
 			site.set(Site::Local);
-			if activity_enabled && last_observation != Some(outgoing_activity.observation) {
-				observe(outgoing_activity.observation)?;
-				last_observation = Some(outgoing_activity.observation);
-			}
 			if ready_at.is_some() && !sent_members {
 				let subscription = subscriptions.borrow_and_update().clone();
 				if let Some(subscription) = subscription {
@@ -2023,18 +1986,8 @@ async fn run_session(
 					afk_open = changed.is_ok();
 					outgoing_activity.update_afk(*afk.borrow_and_update());
 				}
-				changed = spotify.changed(), if spotify_open => {
-					spotify_open = changed.is_ok();
-					outgoing_activity.update_spotify(&spotify.borrow_and_update())?;
-				}
-				changed = activity.changed(), if activity_open => {
-					activity_open = changed.is_ok();
-					outgoing_activity.update(&activity.borrow_and_update())?;
-				}
 				_ = tokio::time::sleep_until(activity_deadline.unwrap_or(ready_deadline)), if activity_deadline.is_some() => {
 					// Read the latest value even if a watch notification races the timer.
-					outgoing_activity.update_spotify(&spotify.borrow_and_update())?;
-					outgoing_activity.update(&activity.borrow_and_update())?;
 					outgoing_activity.update_presence(&own_presence.borrow_and_update())?;
 					outgoing_activity.update_afk(*afk.borrow_and_update());
 					if let Some(packet) = outgoing_activity.packet(Instant::now())
@@ -2468,7 +2421,6 @@ async fn run_session(
 										emit(notification_settings(vec![setting],false))?;
 									}
 									"SESSIONS_REPLACE" => {
-										if activity_enabled { outgoing_activity.observe(packet.d.get().as_bytes(), state.session.as_deref().map(String::as_str).unwrap_or_default()); }
 										let sessions=decode::<discord_protocol::notifications::Sessions>(packet.d.get().as_bytes()).map_err(|_|Failure::Protocol)?;
 										emit(Event::NotificationPreferences(client_core::notifications::Event::Presence(sessions.dnd())))?;
 									}
@@ -3082,110 +3034,138 @@ mod tests {
 	async fn outgoing_activity_waits_for_ready_coalesces_clears_and_resumes() {
 		{
 			timeout(Duration::from_secs(25), async {
-	            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-	            let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
-	            let game = |name: &str| discord_protocol::rpc::ActivityFields::default().into_activity(Id(42), name.into()).unwrap();
-	            let (activity, receiver) = watch::channel(Some(game("osu!")));
+				let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+				let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
 				let (own_presence, presence_receiver) = watch::channel(model::OwnPresence {
-					status: model::PresenceStatus::DoNotDisturb, custom_status: "Synthetic focus".into(), expires_at_ms: None,
+					status: model::PresenceStatus::DoNotDisturb,
+					custom_status: "Synthetic focus".into(),
+					expires_at_ms: None,
 				});
-	            let (observations, mut observed) = watch::channel(ActivityObservation::Unconfirmed);
-	            let (finished, done) = tokio::sync::oneshot::channel();
-	            let server = async {
-	                let mut previous = None;
-	                for connection in 0..2 {
-	                    let (stream, _) = listener.accept().await.unwrap();
-	                    let mut socket = accept_async(stream).await.unwrap();
-	                    send(&mut socket, json!({"op":10,"d":{"heartbeat_interval":1000}})).await;
-	                    let handshake = packet(&mut socket).await;
-	                    assert_eq!(handshake["op"], if connection == 0 { 2 } else { 6 });
-	                    if connection == 0 {
-	                        assert_eq!(handshake["d"]["presence"]["activities"], json!([]));
+				let (finished, done) = tokio::sync::oneshot::channel();
+				let server = async {
+					let mut previous = None;
+					for connection in 0..2 {
+						let (stream, _) = listener.accept().await.unwrap();
+						let mut socket = accept_async(stream).await.unwrap();
+						send(
+							&mut socket,
+							json!({"op":10,"d":{"heartbeat_interval":1000}}),
+						)
+						.await;
+						let handshake = packet(&mut socket).await;
+						assert_eq!(handshake["op"], if connection == 0 { 2 } else { 6 });
+						if connection == 0 {
+							assert_eq!(handshake["d"]["presence"]["activities"], json!([]));
 							assert_eq!(handshake["d"]["presence"]["status"], "dnd");
-	                    } else {
-	                        observed.wait_for(|value| *value == ActivityObservation::Unconfirmed).await.unwrap();
-	                    }
-	                    // Before READY/RESUMED only heartbeats are allowed.
-	                    let gate = Instant::now() + Duration::from_millis(100);
-	                    while let Ok(value) = tokio::time::timeout_at(gate, packet(&mut socket)).await {
-	                        assert_eq!(value["op"], 40);
-	                        send(&mut socket, json!({"op":11,"d":null})).await;
-	                    }
-	                    send(&mut socket, if connection == 0 {
-	                        ready(1, "synthetic-own-activity")
-	                    } else { json!({"op":0,"t":"RESUMED","s":2,"d":{}}) }).await;
-	                    let expected = if connection == 0 { vec![Some("osu!"), Some("Minecraft")] } else { vec![Some("Minecraft"), None] };
-	                    for name in expected {
-	                        let value = loop {
-	                            let value = packet(&mut socket).await;
-	                            if value["op"] == 40 {
-	                                send(&mut socket, json!({"op":11,"d":null})).await;
-	                            } else { break value; }
-	                        };
-	                        assert_eq!(value["op"], 3);
-							let mut activities = name.map_or_else(Vec::new, |name| vec![json!({"name":name,"type":0,"application_id":"42"})]);
-							activities.push(json!({"name":"Custom Status","type":4,"state":if name == Some("osu!") { "Synthetic focus" } else { "On a break" }}));
-	                        assert_eq!(value["d"], json!({"since":null,"status":"dnd","afk":false,"activities":activities}));
-	                        let now = Instant::now();
-	                        // Receipt times include scheduling delay before the previous read,
-	                        // which can only shorten the observed gap below the 5 s client pacing.
-	                        if let Some(previous) = previous {
-	                            assert!(now.duration_since(previous) >= Duration::from_millis(4500));
-	                        }
-	                        previous = Some(now);
-	                        match name {
-	                            Some("osu!") => {
-	                                for (public, hidden, expected) in [
-	                                    (true, false, ActivityObservation::ServerListed),
-	                                    (false, true, ActivityObservation::ServerHidden),
-	                                    (false, false, ActivityObservation::ServerMissing),
-	                                ] {
-	                                    let game = json!({"type":0,"application_id":"42"});
-	                                    send(&mut socket, json!({"op":0,"t":"SESSIONS_REPLACE","s":2,"d":[{
-	                                        "session_id":"all","status":"online",
-	                                        "activities":if public {json!([game])} else {json!([])},
-	                                        "hidden_activities":if hidden {json!([game])} else {json!([])}
-	                                    }]})).await;
-	                                    observed.wait_for(|value| *value == expected).await.unwrap();
-	                                }
-	                                activity.send(Some(game("Skipped intermediate"))).unwrap();
-									own_presence.send_replace(model::OwnPresence {status:model::PresenceStatus::DoNotDisturb,custom_status:"On a break".into(),expires_at_ms:None});
-	                                activity.send(Some(game("Minecraft"))).unwrap();
-	                                observed.wait_for(|value| *value == ActivityObservation::Unconfirmed).await.unwrap();
-	                            }
-	                            Some(_) if connection == 1 => activity.send(None).unwrap(),
-	                            Some(_) => {
-	                                send(&mut socket, json!({"op":0,"t":"SESSIONS_REPLACE","s":3,"d":[{
-	                                    "session_id":"all","status":"online","activities":[{"type":0,"application_id":"42"}]
-	                                }]})).await;
-	                                observed.wait_for(|value| *value == ActivityObservation::ServerListed).await.unwrap();
-	                            }
-	                            None => {}
-	                        }
-	                    }
-	                    if connection == 0 {
-	                        send(&mut socket, json!({"op":7,"d":null})).await;
-	                    } else {
-	                        socket.send(Frame::Close(Some(CloseFrame {
-	                            code: CloseCode::from(4004), reason: "synthetic stop".into()
-	                        }))).await.unwrap();
-	                        done.await.unwrap();
-	                        break;
-	                    }
-	                }
-	            };
-	            let client = async {
-	                let result = run_inner(
-	                    Arc::new(SessionSecret::from_owner_input("synthetic-owner-session".into()).unwrap()),
-	                    "wss://gateway.discord.gg/".into(), watch::channel(None).1,
-	                    mpsc::channel(1).1, Some(ActivityInput { spotify: watch::channel(None).1, member_queries: watch::channel(Default::default()).1, receiver, own_presence: presence_receiver, afk: watch::channel(false).1, observe: &|value| { observations.send_replace(value); Ok(()) } }), |_| Ok(()), Some(&endpoint),
-	                ).await;
-	                finished.send(()).unwrap();
-	                result
-	            };
-	            let ((), result) = tokio::join!(server, client);
-	            assert_eq!(result, Err(Failure::Expired));
-	        }).await.expect("synthetic activity lifecycle timed out");
+						}
+						// Before READY/RESUMED only heartbeats are allowed.
+						let gate = Instant::now() + Duration::from_millis(100);
+						while let Ok(value) =
+							tokio::time::timeout_at(gate, packet(&mut socket)).await
+						{
+							assert_eq!(value["op"], 40);
+							send(&mut socket, json!({"op":11,"d":null})).await;
+						}
+						send(
+							&mut socket,
+							if connection == 0 {
+								ready(1, "synthetic-own-activity")
+							} else {
+								json!({"op":0,"t":"RESUMED","s":2,"d":{}})
+							},
+						)
+						.await;
+						let expected = if connection == 0 {
+							vec![Some("Synthetic focus"), Some("On a break")]
+						} else {
+							vec![Some("On a break"), None]
+						};
+						for status_text in expected {
+							let value = loop {
+								let value = packet(&mut socket).await;
+								if value["op"] == 40 {
+									send(&mut socket, json!({"op":11,"d":null})).await;
+								} else {
+									break value;
+								}
+							};
+							assert_eq!(value["op"], 3);
+							let activities = status_text.map_or_else(Vec::new, |text| {
+								vec![json!({"name":"Custom Status","type":4,"state":text})]
+							});
+							assert_eq!(
+								value["d"],
+								json!({"since":null,"status":"dnd","afk":false,"activities":activities})
+							);
+							let now = Instant::now();
+							// Receipt times include scheduling delay before the previous read,
+							// which can only shorten the observed gap below the 5 s client pacing.
+							if let Some(previous) = previous {
+								assert!(
+									now.duration_since(previous) >= Duration::from_millis(4500)
+								);
+							}
+							previous = Some(now);
+							if status_text == Some("Synthetic focus") {
+								own_presence.send_replace(model::OwnPresence {
+									status: model::PresenceStatus::DoNotDisturb,
+									custom_status: "Skipped intermediate".into(),
+									expires_at_ms: None,
+								});
+								own_presence.send_replace(model::OwnPresence {
+									status: model::PresenceStatus::DoNotDisturb,
+									custom_status: "On a break".into(),
+									expires_at_ms: None,
+								});
+							} else if status_text.is_some() && connection == 1 {
+								own_presence.send_replace(model::OwnPresence {
+									status: model::PresenceStatus::DoNotDisturb,
+									custom_status: String::new(),
+									expires_at_ms: None,
+								});
+							}
+						}
+						if connection == 0 {
+							send(&mut socket, json!({"op":7,"d":null})).await;
+						} else {
+							socket
+								.send(Frame::Close(Some(CloseFrame {
+									code: CloseCode::from(4004),
+									reason: "synthetic stop".into(),
+								})))
+								.await
+								.unwrap();
+							done.await.unwrap();
+							break;
+						}
+					}
+				};
+				let client = async {
+					let result = run_inner(
+						Arc::new(
+							SessionSecret::from_owner_input("synthetic-owner-session".into())
+								.unwrap(),
+						),
+						"wss://gateway.discord.gg/".into(),
+						watch::channel(None).1,
+						mpsc::channel(1).1,
+						Some(ActivityInput {
+							member_queries: watch::channel(Default::default()).1,
+							own_presence: presence_receiver,
+							afk: watch::channel(false).1,
+						}),
+						|_| Ok(()),
+						Some(&endpoint),
+					)
+					.await;
+					finished.send(()).unwrap();
+					result
+				};
+				let ((), result) = tokio::join!(server, client);
+				assert_eq!(result, Err(Failure::Expired));
+			})
+			.await
+			.expect("synthetic activity lifecycle timed out");
 		}
 		{
 			timeout(Duration::from_secs(10), async {

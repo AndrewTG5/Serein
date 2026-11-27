@@ -795,7 +795,7 @@ impl MessagingUi {
 	}
 
 	/// Shows the hover preview of a participant's live stream with a Watch button, requesting the
-	/// preview image when the popup opens and sizing it for the large-preview tweak.
+	/// preview image when the popup opens.
 	fn stream_preview_popup(
 		&mut self,
 		ui: &mut egui::Ui,
@@ -804,28 +804,12 @@ impl MessagingUi {
 		entry: &RosterEntry,
 	) {
 		let target = (entry.guild, entry.channel, entry.participant.user);
-		// A large-preview tweak doubles the image; the popup grows around it.
-		let scale: f32 = if crate::interface_tweaks::on(
-			ui.ctx(),
-			extensions::InterfaceTweak::LargeStreamPreview,
-		) {
-			2.0
-		} else {
-			1.0
-		};
-		// The popup opens beside the row and keeps that anchor. Fit the image to the space
-		// below the row instead of letting a too-tall card flip above it after the first
-		// measurement; the tweak still doubles the image when the window has room.
+		// Fit the image to the space below the row instead of letting a too-tall card flip above it.
 		let viewport = ui.ctx().content_rect();
 		let fit = ((viewport.right() - row.rect.right() - 8.0 - 24.0) / 300.0)
 			.min((viewport.bottom() - row.rect.top() - 8.0 - 110.0) / 169.0)
 			.max(0.4);
-		let image = egui::vec2(300.0, 169.0)
-			* if scale > 1.0 {
-				scale.min(fit)
-			} else {
-				fit.min(1.0)
-			};
+		let image = egui::vec2(300.0, 169.0) * fit.min(1.0);
 		// Keep the card at a position computed from its known height. A popup area would
 		// otherwise re-clamp after measuring the content, visibly shifting the card after it
 		// first appears. The top is clamped once so the whole card stays on screen.
@@ -2267,18 +2251,6 @@ impl MessagingUi {
 		let _ = self.request_call_audio(state, channel, ring, None, commands);
 	}
 
-	pub(crate) fn request_call_with_audio(
-		&mut self,
-		state: &mut State,
-		channel: Id,
-		ring: bool,
-		muted: bool,
-		deafened: bool,
-		commands: &mut Vec<Command>,
-	) -> Result<(), String> {
-		self.request_call_audio(state, channel, ring, Some((muted, deafened)), commands)
-	}
-
 	pub(crate) fn request_call_audio(
 		&mut self,
 		state: &mut State,
@@ -2834,12 +2806,7 @@ impl MessagingUi {
 			}
 		});
 		if !compact {
-			crate::keybinds::show_voice(
-				ui,
-				&mut self.keybinds,
-				&mut self.keybind_capture,
-				self.global_keybind_status,
-			);
+			crate::keybinds::show_voice(ui, &mut self.keybinds, &mut self.keybind_capture);
 		}
 		design::group(
 			ui,
@@ -2870,11 +2837,7 @@ impl MessagingUi {
 	fn camera_settings_content(&mut self, ui: &mut egui::Ui, demo: bool) {
 		let colors = design::palette(ui);
 		ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-		if !cfg!(any(
-			target_os = "windows",
-			target_os = "macos",
-			target_os = "linux"
-		)) {
+		if !cfg!(any(target_os = "windows", target_os = "linux")) {
 			ui.label(crate::i18n::translate(
 				"voice-camera-settings-content-camera-capture-is-unavailable-on-this-platform",
 			));
@@ -3609,11 +3572,7 @@ impl MessagingUi {
 					"Stop sharing your camera"
 				} else if state.demo {
 					"Camera is off in the offline preview"
-				} else if !cfg!(any(
-					target_os = "macos",
-					target_os = "windows",
-					target_os = "linux"
-				)) {
+				} else if !cfg!(any(target_os = "windows", target_os = "linux")) {
 					"Camera capture is unavailable on this platform"
 				} else if !self.voice_camera_available {
 					"Camera requires H264 support from the voice server"
@@ -5464,7 +5423,7 @@ mod tests {
 		};
 		let before = (view.voice_muted, view.voice_deafened);
 		let mut commands = Vec::new();
-		view.request_call_with_audio(&mut state, Id(25), false, true, true, &mut commands)
+		view.request_call_audio(&mut state, Id(25), false, Some((true, true)), &mut commands)
 			.unwrap();
 		assert_eq!((view.voice_muted, view.voice_deafened), before);
 		assert!(commands.is_empty());
@@ -5493,12 +5452,11 @@ mod tests {
 		assert_eq!((view.voice_muted, view.voice_deafened), (true, true));
 		commands.clear();
 		assert!(
-			view.request_call_with_audio(
+			view.request_call_audio(
 				&mut state,
 				Id(999999),
 				false,
-				false,
-				false,
+				Some((false, false)),
 				&mut commands
 			)
 			.is_err()
@@ -6009,11 +5967,8 @@ mod tests {
 						assert_eq!(
 							messaging.voice_refresh_cameras,
 							!demo
-								&& cfg!(any(
-									target_os = "windows",
-									target_os = "macos",
-									target_os = "linux"
-								)) && width == 240.0 && frame == 0
+								&& cfg!(any(target_os = "windows", target_os = "linux"))
+								&& width == 240.0 && frame == 0
 						);
 						assert!(messaging.voice_camera_preview.is_none());
 						messaging.voice_refresh_cameras = false;
@@ -6427,91 +6382,6 @@ mod tests {
 				.call_unavailable(&state, Id(25))
 				.unwrap()
 				.contains("Voice is unavailable")
-		);
-	}
-
-	/// Checks that the large-stream-preview tweak doubles the hover preview image.
-	#[test]
-	fn large_stream_preview_tweak_doubles_the_preview() {
-		let mut state = test_support::demo_state();
-		state.voice.roster = vec![RosterEntry {
-			guild: Id(10),
-			channel: Id(25),
-			participant: client_core::voice::Participant {
-				user: Id(2),
-				muted: false,
-				deafened: false,
-				server_muted: false,
-				server_deafened: false,
-				video: false,
-				streaming: true,
-			},
-			member: None,
-		}];
-		// The image area: a tile of the preview's exact size.
-		let preview = |large: bool| {
-			let mut messaging = MessagingUi::default();
-			if large {
-				messaging
-					.set_interface_tweaks([extensions::InterfaceTweak::LargeStreamPreview].into());
-			}
-			let ctx = egui::Context::default();
-			ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-			let mut sizes = Vec::new();
-			for _ in 0..2 {
-				let output = ctx.run_ui(
-					egui::RawInput {
-						screen_rect: Some(egui::Rect::from_min_size(
-							egui::Pos2::ZERO,
-							egui::vec2(1400.0, 900.0),
-						)),
-						..Default::default()
-					},
-					|ui| {
-						crate::interface_tweaks::publish(ui.ctx(), &messaging.interface_tweaks);
-						ui.set_width(190.0);
-						messaging.voice_participant(ui, &state, &state.voice.roster[0]);
-					},
-				);
-				sizes.clear();
-				let mut stack: Vec<_> =
-					output.shapes.iter().map(|clipped| &clipped.shape).collect();
-				while let Some(shape) = stack.pop() {
-					match shape {
-						egui::Shape::Vec(shapes) => stack.extend(shapes),
-						egui::Shape::Rect(rect) => sizes.push(rect.rect.size()),
-						_ => {}
-					}
-				}
-				output.drop_without_applying_deltas();
-			}
-			sizes
-		};
-		// The popup frame is the largest rectangle; media never upscales past its 512 px source.
-		let frame = |sizes: &[egui::Vec2]| {
-			sizes
-				.iter()
-				.copied()
-				.max_by(|a, b| (a.x * a.y).total_cmp(&(b.x * b.y)))
-				.unwrap()
-		};
-		let normal = preview(false);
-		assert!(
-			normal
-				.iter()
-				.any(|size| (*size - egui::vec2(300.0, 169.0)).length() < 2.0),
-			"{normal:?}"
-		);
-		let large = preview(true);
-		assert!(
-			frame(&large).x > frame(&normal).x * 1.8,
-			"{normal:?} -> {large:?}"
-		);
-		assert!(
-			large
-				.iter()
-				.any(|size| size.x >= 511.0 && size.y >= 287.0 && size.y < 400.0),
-			"preview image at full source size: {large:?}"
 		);
 	}
 

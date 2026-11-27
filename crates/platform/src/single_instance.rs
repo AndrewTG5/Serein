@@ -1,6 +1,5 @@
 //! One running client per user session. A second launch asks the running client to show its
-//! window and exits, instead of starting another tray-resident instance. macOS bundles are
-//! unique through LaunchServices, so there the Dock's reopen request shows the window.
+//! window and exits, instead of starting another tray-resident instance.
 
 use std::sync::{
 	Arc,
@@ -34,8 +33,6 @@ pub struct Instance {
 	listener: Option<std::os::unix::net::UnixListener>,
 	#[cfg(target_os = "linux")]
 	socket: Option<linux::Socket>,
-	#[cfg(target_os = "macos")]
-	reopen: Option<macos::Reopen>,
 }
 
 /// Claims this session. A failed claim never blocks startup; it only allows duplicates.
@@ -67,9 +64,7 @@ impl Instance {
 	/// compositors that send no frames to a hidden window.
 	pub fn listen(
 		&mut self,
-		#[cfg_attr(not(target_os = "macos"), allow(unused_variables))] window: Arc<
-			winit::window::Window,
-		>,
+		_window: Arc<winit::window::Window>,
 		restore: impl Fn() + Send + Sync + 'static,
 		wake: impl Fn() + Send + Sync + 'static,
 	) {
@@ -87,15 +82,11 @@ impl Instance {
 		if let Some(listener) = self.listener.take() {
 			linux::listen(listener, request);
 		}
-		#[cfg(target_os = "macos")]
-		{
-			self.reopen = macos::Reopen::install(window, request);
-		}
-		#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+		#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 		let _ = request;
 	}
 
-	/// Whether another launch or a Dock reopen asked to show the window since the last call.
+	/// Whether another launch asked to show the window since the last call.
 	pub fn take_show_request(&self) -> bool {
 		self.requested.swap(false, Ordering::AcqRel)
 	}
@@ -276,100 +267,6 @@ mod linux {
 			current.remove();
 			assert!(claim(&path).is_none());
 			std::fs::remove_dir_all(&root).unwrap();
-		}
-	}
-}
-
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-mod macos {
-	use objc2::{
-		DefinedClass, MainThreadOnly, class, define_class, msg_send, rc::Retained,
-		runtime::AnyObject, sel,
-	};
-	use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol};
-	use std::sync::Arc;
-
-	/// `kCoreEventClass` / `kAEReopenApplication`: Dock clicks and relaunches of a running app.
-	const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
-	const REOPEN_APPLICATION: u32 = u32::from_be_bytes(*b"rapp");
-
-	struct State {
-		window: Arc<winit::window::Window>,
-		request: Box<dyn Fn()>,
-	}
-
-	define_class!(
-		// SAFETY: NSObject has no subclassing requirements. The handler stays on the main
-		// thread and is retained until it is unregistered on drop.
-		#[unsafe(super = NSObject)]
-		#[name = "SereinReopenHandler"]
-		#[thread_kind = MainThreadOnly]
-		#[ivars = State]
-		struct Handler;
-
-		// SAFETY: NSObjectProtocol has no additional requirements.
-		unsafe impl NSObjectProtocol for Handler {}
-
-		impl Handler {
-			#[unsafe(method(handleReopen:withReplyEvent:))]
-			fn reopen(&self, _event: &AnyObject, _reply: &AnyObject) {
-				let state = self.ivars();
-				// A hidden window may receive no frames, so show it before waking the UI.
-				state.window.set_visible(true);
-				state.window.set_minimized(false);
-				state.window.focus_window();
-				(state.request)();
-			}
-		}
-	);
-
-	pub struct Reopen {
-		_handler: Retained<Handler>,
-	}
-
-	impl Reopen {
-		/// Replaces AppKit's reopen handler, which only restores minimized windows.
-		pub fn install(
-			window: Arc<winit::window::Window>,
-			request: impl Fn() + 'static,
-		) -> Option<Self> {
-			let mtm = MainThreadMarker::new()?;
-			let handler = Handler::alloc(mtm).set_ivars(State {
-				window,
-				request: Box::new(request),
-			});
-			// SAFETY: NSObject init initializes this allocated NSObject subclass.
-			let handler: Retained<Handler> = unsafe { msg_send![super(handler), init] };
-			// SAFETY: the selector is implemented above with the Apple event handler signature,
-			// and Reopen keeps the handler alive until it is unregistered.
-			unsafe {
-				let manager: Retained<AnyObject> =
-					msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
-				let _: () = msg_send![
-					&manager,
-					setEventHandler: &*handler,
-					andSelector: sel!(handleReopen:withReplyEvent:),
-					forEventClass: CORE_EVENT_CLASS,
-					andEventID: REOPEN_APPLICATION,
-				];
-			}
-			Some(Self { _handler: handler })
-		}
-	}
-
-	impl Drop for Reopen {
-		fn drop(&mut self) {
-			// SAFETY: unregisters the handler installed above before it is released.
-			unsafe {
-				let manager: Retained<AnyObject> =
-					msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
-				let _: () = msg_send![
-					&manager,
-					removeEventHandlerForEventClass: CORE_EVENT_CLASS,
-					andEventID: REOPEN_APPLICATION,
-				];
-			}
 		}
 	}
 }

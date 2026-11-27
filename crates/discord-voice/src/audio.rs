@@ -4,8 +4,7 @@ use crate::Frame;
 use crate::diagnostics::{Metrics, Scope, Stage};
 mod echo;
 use model::voice_settings::{NoiseSuppression, Processing, VoiceProcessing};
-#[cfg(target_os = "macos")]
-mod permission_macos;
+
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::{
 	Arc,
@@ -778,8 +777,6 @@ fn open_input_stream(
 	gate: &Arc<Gate>,
 	revision: u64,
 ) -> Result<(cpal::Stream, rtrb::Consumer<Frame>, Option<String>), &'static str> {
-	#[cfg(target_os = "macos")]
-	permission_macos::authorize(gate, revision)?;
 	let input = choose(host, settings.input.as_deref(), true)?;
 	let input_id = input.id().ok().map(|id| id.to_string());
 	let input_config = input_config(&input)?;

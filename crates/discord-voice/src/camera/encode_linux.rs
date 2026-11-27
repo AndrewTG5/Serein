@@ -2,7 +2,7 @@
 //!
 //! The camera's v4l2 capture path produces packed RGB in Rust, so unlike screen sharing there
 //! is no capture element to hang an encoder off. This pushes those pictures through a private
-//! `appsrc` into a VA-API or NVENC encoder and pulls Annex B access units back out. Elements
+//! `appsrc` into a VA-API encoder and pulls Annex B access units back out. Elements
 //! are built individually, so a machine without the plugin fails at construction and the
 //! caller keeps openh264.
 //!
@@ -26,7 +26,7 @@ const FAILED: &str = "Linux hardware video encoding failed";
 const MAX_IN_FLIGHT: u32 = 6;
 
 /// Hardware encoder elements tried in order; the first that builds wins.
-const BACKENDS: [&str; 2] = ["vah264enc", "nvh264enc"];
+const BACKENDS: [&str; 1] = ["vah264enc"];
 
 pub(super) struct Encoder {
 	pipeline: gst::Pipeline,
@@ -265,8 +265,8 @@ mod tests {
 	};
 
 	/// Exercises the real pipeline with whichever H.264 encoder this machine has. Development
-	/// machines without VA-API or NVENC still cover the appsrc, property, pacing and Annex B
-	/// paths through `x264enc`; production only ever tries the two hardware elements.
+	/// machines without VA-API still cover the appsrc, property, pacing and Annex B
+	/// paths through `x264enc`; production only ever tries the hardware element.
 	fn any_encoder() -> Option<Encoder> {
 		gst::init().ok()?;
 		BACKENDS

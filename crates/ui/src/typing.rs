@@ -163,13 +163,8 @@ pub(super) fn overlay(
 	);
 	let painter = ui.painter_at(rect);
 	// Three pulsing dots, Discord style; the animation runs only while someone is typing and
-	// this window has focus. A background window, or a static-indicator tweak, paints them at
-	// rest and asks for frames only at expiry.
-	let animate = ui.input(|input| input.focused)
-		&& !crate::interface_tweaks::on(
-			ui.ctx(),
-			extensions::InterfaceTweak::StaticTypingIndicator,
-		);
+	// this window has focus. A background window paints them at rest and asks for frames only at expiry.
+	let animate = ui.input(|input| input.focused);
 	let time = ui.input(|input| input.time);
 	let dots_left = rect.left() + DOT_RADIUS + 2.0;
 	for index in 0..3 {
@@ -406,14 +401,7 @@ mod tests {
 			SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
 			now,
 		);
-		let tweaks = |on: bool| {
-			std::sync::Arc::new(
-				on.then_some(extensions::InterfaceTweak::StaticTypingIndicator)
-					.into_iter()
-					.collect(),
-			)
-		};
-		let run = |ctx: &egui::Context, time: f64, on: bool| {
+		let run = |ctx: &egui::Context, time: f64| {
 			let output = ctx.run_ui(
 				egui::RawInput {
 					focused: true,
@@ -425,7 +413,6 @@ mod tests {
 					..Default::default()
 				},
 				|ui| {
-					crate::interface_tweaks::publish(ui.ctx(), &tweaks(on));
 					let rect = egui::Rect::from_min_size(
 						egui::pos2(0.0, 100.0 - OVERLAY_HEIGHT),
 						egui::vec2(400.0, OVERLAY_HEIGHT),
@@ -449,25 +436,15 @@ mod tests {
 			output.drop_without_applying_deltas();
 			(delay, dots)
 		};
-		for on in [false, true] {
-			let ctx = egui::Context::default();
-			// The first two frames always ask for another; later ones show the steady request.
-			run(&ctx, 0.0, on);
-			run(&ctx, 0.05, on);
-			let (_, first) = run(&ctx, 0.1, on);
-			let (delay, later) = run(&ctx, 0.5, on);
-			assert_eq!(first.len(), 6, "three chat dots and three badge dots");
-			if on {
-				assert_eq!(first, later, "still dots do not change over time");
-				assert!(
-					delay >= Duration::from_millis(1000),
-					"no animation frames: {delay:?}"
-				);
-			} else {
-				assert_ne!(first, later, "dots pulse without the tweak");
-				assert!(delay <= Duration::from_millis(80));
-			}
-		}
+		let ctx = egui::Context::default();
+		// The first two frames always ask for another; later ones show the steady request.
+		run(&ctx, 0.0);
+		run(&ctx, 0.05);
+		let (_, first) = run(&ctx, 0.1);
+		let (delay, later) = run(&ctx, 0.5);
+		assert_eq!(first.len(), 6, "three chat dots and three badge dots");
+		assert_ne!(first, later, "dots pulse while focused");
+		assert!(delay <= Duration::from_millis(80));
 	}
 
 	#[test]

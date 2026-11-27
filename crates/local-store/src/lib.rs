@@ -40,8 +40,6 @@ pub struct AppPreferences {
 	/// `None` follows the operating-system locale; otherwise this is a bounded BCP 47 tag.
 	pub language: Option<String>,
 	pub notifications_enabled: bool,
-	pub auto_update: bool,
-	pub update_nightly: bool,
 	pub notification_options: model::notification_preferences::Device,
 	pub show_hidden_channels: bool,
 	/// Keep custom emoji that need Nitro out of suggestions and lock them in the picker.
@@ -110,6 +108,8 @@ pub struct AppPreferences {
 	/// First-run setup finished or skipped; absent in older preferences, so existing installs
 	/// see it once too.
 	pub setup_done: bool,
+	/// Retain already-loaded deleted messages in session memory and mark them in the timeline.
+	pub preserve_deleted_messages: bool,
 }
 impl Default for AppPreferences {
 	fn default() -> Self {
@@ -117,8 +117,6 @@ impl Default for AppPreferences {
 			window_geometry: None,
 			language: None,
 			notifications_enabled: true,
-			auto_update: false,
-			update_nightly: true,
 			notification_options: Default::default(),
 			show_hidden_channels: false,
 			hide_nitro_emojis: false,
@@ -157,6 +155,7 @@ impl Default for AppPreferences {
 			time_format: Default::default(),
 			diagnostics_log: diagnostics::Level::Off,
 			setup_done: false,
+			preserve_deleted_messages: true,
 		}
 	}
 }
@@ -514,10 +513,6 @@ impl LocalStore {
                 sidebar_width INTEGER NOT NULL CHECK(typeof(sidebar_width)='integer' AND sidebar_width BETWEEN 190 AND 360),
                 show_members INTEGER NOT NULL CHECK(typeof(show_members)='integer' AND show_members IN (0,1))
             );
-            CREATE TABLE IF NOT EXISTS game_activity(
-                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                enabled INTEGER NOT NULL CHECK(typeof(enabled)='integer' AND enabled IN (0,1))
-            );
             CREATE TABLE IF NOT EXISTS minimize_to_tray(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                 enabled INTEGER NOT NULL CHECK(typeof(enabled)='integer' AND enabled IN (0,1))
@@ -702,40 +697,6 @@ impl LocalStore {
             ON CONFLICT(singleton) DO UPDATE SET value=excluded.value",
 			[value],
 		)?;
-		Ok(())
-	}
-	/// Application-wide opt-in; an absent override never enables activity sharing.
-	pub fn game_activity_enabled(&self) -> Result<bool> {
-		let stored = self
-			.0
-			.query_row(
-				"SELECT enabled FROM game_activity WHERE singleton=1",
-				[],
-				|row| {
-					Ok(match row.get_ref(0)? {
-						rusqlite::types::ValueRef::Integer(enabled @ 0..=1) => Some(enabled == 1),
-						_ => None,
-					})
-				},
-			)
-			.optional()?;
-		match stored {
-			None => Ok(false),
-			Some(Some(enabled)) => Ok(enabled),
-			Some(None) => Err(StoreError::Incompatible),
-		}
-	}
-	pub fn save_game_activity_enabled(&self, enabled: bool) -> Result<()> {
-		if enabled {
-			self.0.execute(
-				"INSERT INTO game_activity(singleton,enabled) VALUES(1,1)
-                ON CONFLICT(singleton) DO UPDATE SET enabled=1",
-				[],
-			)?;
-		} else {
-			self.0
-				.execute("DELETE FROM game_activity WHERE singleton=1", [])?;
-		}
 		Ok(())
 	}
 	/// Application-wide opt-out; an absent override keeps the tray icon enabled.
@@ -2407,6 +2368,7 @@ mod tests {
 		assert_eq!(legacy.cosmetics, model::CosmeticPreferences::default());
 		assert_eq!(legacy.image_cache, model::CachePreferences::default());
 		assert_eq!(legacy.time_format, model::TimeFormat::Auto);
+		assert!(legacy.preserve_deleted_messages);
 		assert!(
 			legacy.auto_idle,
 			"older preferences enable Go idle when away"
@@ -2428,6 +2390,7 @@ mod tests {
 		assert_eq!(partial.image_cache.artwork_mib, 128);
 		let mut cache = AppPreferences {
 			cosmetics: model::CosmeticPreferences::SHOWN,
+			preserve_deleted_messages: false,
 			..Default::default()
 		};
 		cache.image_cache.media_mib = 2048;
@@ -2770,81 +2733,6 @@ mod tests {
 		assert_eq!(store.minimize_to_tray(), Err(StoreError::Unavailable));
 		drop(store);
 		std::fs::remove_dir_all(root).unwrap();
-	}
-
-	#[test]
-	fn game_activity_defaults_migrates_reopens_and_survives_logout() {
-		let root = std::env::temp_dir().join(format!(
-			"serein-synthetic-game-activity-{}",
-			std::process::id()
-		));
-		std::fs::create_dir_all(&root).unwrap();
-		let path = root.join("test.sqlite3");
-		let mut store = LocalStore::open(&path).unwrap();
-		assert!(!store.game_activity_enabled().unwrap());
-		store.save_draft(Id(1), Id(2), "Synthetic draft").unwrap();
-		store.0.execute_batch("DROP TABLE game_activity;").unwrap();
-		drop(store);
-
-		let store = LocalStore::open(&path).unwrap();
-		assert!(!store.game_activity_enabled().unwrap());
-		store.save_game_activity_enabled(true).unwrap();
-		drop(store);
-		let mut store = LocalStore::open(&path).unwrap();
-		assert!(store.game_activity_enabled().unwrap());
-		store.forget_account(Id(1)).unwrap();
-		assert!(store.game_activity_enabled().unwrap());
-		assert!(store.load_drafts(Id(1)).unwrap().is_empty());
-		store.0.execute_batch("PRAGMA query_only=ON;").unwrap();
-		assert_eq!(
-			store.save_game_activity_enabled(false),
-			Err(StoreError::Unavailable)
-		);
-		assert!(store.game_activity_enabled().unwrap());
-		store.0.execute_batch("PRAGMA query_only=OFF;").unwrap();
-		store.save_game_activity_enabled(false).unwrap();
-		let count: u32 = store
-			.0
-			.query_row("SELECT count(*) FROM game_activity", [], |row| row.get(0))
-			.unwrap();
-		assert_eq!(count, 0);
-		drop(store);
-		let store = LocalStore::open(&path).unwrap();
-		assert!(!store.game_activity_enabled().unwrap());
-		drop(store);
-		std::fs::remove_dir_all(root).unwrap();
-
-		{
-			let store = LocalStore::initialize(Connection::open_in_memory().unwrap()).unwrap();
-			store.save_game_activity_enabled(true).unwrap();
-			assert!(
-				store
-					.0
-					.execute("INSERT INTO game_activity VALUES(2,1)", [])
-					.is_err()
-			);
-			assert!(
-				store
-					.0
-					.execute("UPDATE game_activity SET enabled=2", [])
-					.is_err()
-			);
-			store
-				.0
-				.execute_batch("PRAGMA ignore_check_constraints=ON;")
-				.unwrap();
-			for invalid in ["2", "-1", "0.5", "'invalid'", "x'01'"] {
-				store
-					.0
-					.execute(&format!("UPDATE game_activity SET enabled={invalid}"), [])
-					.unwrap();
-				assert_eq!(store.game_activity_enabled(), Err(StoreError::Incompatible));
-			}
-			store.save_game_activity_enabled(false).unwrap();
-			assert!(!store.game_activity_enabled().unwrap());
-			store.0.execute_batch("DROP TABLE game_activity;").unwrap();
-			assert_eq!(store.game_activity_enabled(), Err(StoreError::Unavailable));
-		}
 	}
 
 	#[test]

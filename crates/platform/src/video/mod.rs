@@ -1,10 +1,9 @@
-//! Inline attachment decoding on every desktop platform. The caller owns validated, bounded
+//! Inline attachment decoding on Windows and Linux. The caller owns validated, bounded
 //! network I/O and hands over an anonymous read-only stream: decoders never see a URL or an
 //! account token. Every backend yields bounded [`Picture`]s in the decoder's native layout
 //! (planar YUV where available, so colour conversion can run on the GPU) and stereo PCM.
 //!
 //! * Windows: Media Foundation (`media_foundation`).
-//! * macOS: a bounded MPEG-4/MOV demuxer (`mp4`) feeding VideoToolbox and Symphonia's AAC decoder.
 //! * Linux: GStreamer's `decodebin` pulling bytes from the same stream through `appsrc`.
 use std::io::{Read, Seek};
 
@@ -16,19 +15,9 @@ mod media_foundation;
 #[cfg(target_os = "windows")]
 pub use media_foundation::Decoder;
 
-#[cfg(target_os = "macos")]
-mod apple;
-#[cfg(target_os = "macos")]
-mod mp4;
-#[cfg(target_os = "macos")]
-pub use apple::Decoder;
-
 /// Hardware-backed decoding of one live H.264 elementary stream (camera or Go Live).
 /// Windows uses the Media Foundation decoder with a DXGI device manager when available,
-/// macOS uses VideoToolbox, Linux lets GStreamer's `decodebin` pick the installed decoder.
-#[cfg(target_os = "macos")]
-#[path = "live_apple.rs"]
-pub mod live;
+/// Linux lets GStreamer's `decodebin` pick the installed decoder.
 #[cfg(target_os = "windows")]
 #[path = "live_windows.rs"]
 pub mod live;
@@ -196,19 +185,6 @@ mod tests {
 		// Extremely wide metadata must neither overflow nor round the short side to zero.
 		assert_eq!(playback_dimensions(u32::MAX, 1), Ok((3840, 1)));
 		assert_eq!(playback_dimensions(0, 1080), Err(INVALID));
-	}
-
-	#[cfg(target_os = "macos")]
-	#[test]
-	fn attachment_larger_than_the_texture_edge_decodes_to_a_bounded_picture() {
-		let bytes = include_bytes!("../../../../apps/desktop/tests/fixtures/video-wide.mov");
-		let mut decoder = Decoder::open(Box::new(std::io::Cursor::new(bytes.as_slice()))).unwrap();
-		assert_eq!((decoder.info().width, decoder.info().height), (3840, 60));
-		let Sample::Video { picture, .. } = decoder.read_video().unwrap().unwrap() else {
-			panic!("missing video picture");
-		};
-		assert_eq!((picture.width, picture.height), (3840, 60));
-		assert!(picture.is_valid());
 	}
 
 	#[test]

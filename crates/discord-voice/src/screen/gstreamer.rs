@@ -13,90 +13,27 @@ const INVALID: &str = "Screen capture returned an unsupported frame";
 const UNAVAILABLE: &str = "Screen capture or encoder is unavailable";
 const MAX_SOURCE_BYTES: usize = 7680 * 4320 * 4;
 
-/// The hardware encoder family the installed GPU can drive. It decides which mode is tried
-/// first: xdg-desktop-portal-cosmic offers only DMA-BUF, and a stream whose first attempt
-/// cannot negotiate stops delivering pictures to every later attempt on the same session.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Gpu {
-	Nvidia,
-	Va,
-	Other,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
 	Va,
 	VaCopy,
-	VaLegacy,
-	Nvidia,
-	NvidiaCopy,
 	Software,
 }
 impl Mode {
-	pub(super) const ALL: [Self; 6] = [
-		Self::Va,
-		Self::VaCopy,
-		Self::VaLegacy,
-		Self::Nvidia,
-		Self::NvidiaCopy,
-		Self::Software,
-	];
-	/// Attempt order for the installed GPU. When `copy_first` is set (COSMIC, whose portal
-	/// stops a stream that fails to negotiate), the vendor's copy-based mode goes first:
-	/// importing the portal's DMA-BUF straight into vapostproc or EGL fails on portals that
-	/// only offer tiled/compressed formats, while a CPU copy into the same encoder works.
-	pub(super) fn order(gpu: Gpu, copy_first: bool) -> [Self; 6] {
-		if !copy_first {
-			return Self::ALL;
-		}
-		match gpu {
-			// The compositor usually renders on the integrated GPU, so VA-API goes first even
-			// when a discrete NVIDIA card is present.
-			Gpu::Va => [
-				Self::VaCopy,
-				Self::Va,
-				Self::VaLegacy,
-				Self::Nvidia,
-				Self::NvidiaCopy,
-				Self::Software,
-			],
-			Gpu::Nvidia => [
-				Self::NvidiaCopy,
-				Self::Nvidia,
-				Self::VaCopy,
-				Self::Va,
-				Self::VaLegacy,
-				Self::Software,
-			],
-			Gpu::Other => [
-				Self::VaCopy,
-				Self::NvidiaCopy,
-				Self::Va,
-				Self::Nvidia,
-				Self::VaLegacy,
-				Self::Software,
-			],
-		}
-	}
+	pub(super) const ALL: [Self; 3] = [Self::Va, Self::VaCopy, Self::Software];
 	pub(super) fn label(self) -> &'static str {
 		match self {
 			Self::Va => "H.264 · VA-API hardware encoding",
 			Self::VaCopy => "H.264 · VA-API hardware encoding · CPU scaling",
-			Self::VaLegacy => "H.264 · VA-API hardware encoding · legacy plugin",
-			Self::Nvidia => "H.264 · NVENC hardware encoding",
-			Self::NvidiaCopy => "H.264 · NVENC hardware encoding · CPU scaling",
 			Self::Software => "H.264 · software encoding (higher CPU use)",
 		}
 	}
 	/// Whether the scaler applies PipeWire's crop rectangle: vapostproc always does,
-	/// videoconvertscale only after GStreamer 1.29.2, and the GL mixer never does.
+	/// videoconvertscale only after GStreamer 1.29.2.
 	pub(super) fn applies_crop(self) -> bool {
 		match self {
 			Self::Va => true,
-			Self::Nvidia => false,
-			Self::VaCopy | Self::VaLegacy | Self::NvidiaCopy | Self::Software => {
-				gst::version() >= (1, 29, 3, 0)
-			}
+			Self::VaCopy | Self::Software => gst::version() >= (1, 29, 3, 0),
 		}
 	}
 }
@@ -147,25 +84,13 @@ impl Capture {
 				),
 				format!("vapostproc add-borders=true ! video/x-raw,format=BGRA,{preview_size}"),
 			),
-			Mode::Nvidia => (
-				format!(
-					"glupload ! glcolorconvert ! glvideomixer name=fit background=black sink_0::sizing-policy=keep-aspect-ratio sink_0::width={width} sink_0::height={height} ! video/x-raw(memory:GLMemory),format=RGBA,{size}",
-					width = settings.width,
-					height = settings.height
-				),
-				format!(
-					"glcolorscale ! video/x-raw(memory:GLMemory),format=RGBA,{preview_size} ! gldownload ! videoconvert ! video/x-raw,format=BGRA"
-				),
-			),
-			// ponytail: CPU scaling avoids mixing VAMemory and legacy VASurface buffers;
-			// add legacy GPU postprocessing only if measured scaling cost warrants it.
-			Mode::VaCopy | Mode::VaLegacy => (
+			Mode::VaCopy => (
 				format!("videoconvertscale add-borders=true ! video/x-raw,format=NV12,{size}"),
 				format!(
 					"videoconvertscale add-borders=true ! video/x-raw,format=BGRA,{preview_size}"
 				),
 			),
-			Mode::NvidiaCopy | Mode::Software => (
+			Mode::Software => (
 				format!("videoconvertscale add-borders=true ! video/x-raw,format=BGRA,{size}"),
 				format!(
 					"videoconvertscale add-borders=true ! video/x-raw,format=BGRA,{preview_size}"
@@ -175,16 +100,6 @@ impl Capture {
 		let encoder = match mode {
 			Mode::Va | Mode::VaCopy => format!(
 				"vah264enc name=encoder rate-control=cbr bitrate={} key-int-max={} b-frames=0",
-				bitrate / 1000,
-				settings.fps * 2
-			),
-			Mode::VaLegacy => format!(
-				"vaapih264enc name=encoder rate-control=cbr bitrate={} keyframe-period={} max-bframes=0 cabac=false dct8x8=false",
-				bitrate / 1000,
-				settings.fps * 2
-			),
-			Mode::Nvidia | Mode::NvidiaCopy => format!(
-				"nvh264enc name=encoder rc-mode=cbr bitrate={} gop-size={} bframes=0 rc-lookahead=0 zerolatency=true",
 				bitrate / 1000,
 				settings.fps * 2
 			),
@@ -214,9 +129,6 @@ impl Capture {
 		);
 		let bin = gst::parse::bin_from_description(&description, true).map_err(|_| UNAVAILABLE)?;
 		let pipeline = gst::Pipeline::new();
-		// pipewiresrc's clock never advances on some portals (xdg-desktop-portal-hyprland),
-		// so GstBaseSrc would hold every live picture after the first.
-		pipeline.use_clock(Some(&gst::SystemClock::obtain()));
 		let failed = Arc::new(AtomicBool::new(false));
 		let changed = Arc::new(tokio::sync::Notify::new());
 		let bus = pipeline.bus().ok_or(UNAVAILABLE)?;
@@ -472,75 +384,7 @@ pub(super) fn raw(sample: &gst::Sample) -> Result<RawFrame, &'static str> {
 mod tests {
 	use super::*;
 	use crate::screen::{Settings, SourceId};
-	use gst::{glib, subclass::prelude::*};
-	use std::{
-		str::FromStr,
-		sync::OnceLock,
-		time::{Duration, Instant},
-	};
-
-	/// Like the logged PipeWire clock (ticks=0), this measures only the time since the
-	/// producer's last cycle, so it never advances past one frame interval.
-	mod cycle_clock {
-		use super::*;
-		#[derive(Default)]
-		pub struct CycleClock;
-		#[glib::object_subclass]
-		impl ObjectSubclass for CycleClock {
-			const NAME: &'static str = "SereinTestCycleClock";
-			type Type = super::CycleClock;
-			type ParentType = gst::SystemClock;
-		}
-		impl ObjectImpl for CycleClock {}
-		impl GstObjectImpl for CycleClock {}
-		impl ClockImpl for CycleClock {
-			fn internal_time(&self) -> gst::ClockTime {
-				static ORIGIN: OnceLock<Instant> = OnceLock::new();
-				let elapsed = ORIGIN.get_or_init(Instant::now).elapsed().as_nanos();
-				gst::ClockTime::from_nseconds((elapsed % 33_000_000) as u64)
-			}
-		}
-		impl SystemClockImpl for CycleClock {}
-
-		/// A live source that offers that clock to the pipeline, as pipewiresrc does.
-		#[derive(Default)]
-		pub struct ClockSource;
-		#[glib::object_subclass]
-		impl ObjectSubclass for ClockSource {
-			const NAME: &'static str = "SereinTestClockSource";
-			type Type = super::ClockSource;
-			type ParentType = gst::Bin;
-		}
-		impl ObjectImpl for ClockSource {
-			fn constructed(&self) {
-				self.parent_constructed();
-				let source = gst::ElementFactory::make("videotestsrc")
-					.property("is-live", true)
-					.build()
-					.unwrap();
-				let bin = self.obj();
-				bin.add(&source).unwrap();
-				let pad = gst::GhostPad::with_target(&source.static_pad("src").unwrap()).unwrap();
-				bin.add_pad(&pad).unwrap();
-				bin.set_element_flags(gst::ElementFlags::PROVIDE_CLOCK);
-			}
-		}
-		impl GstObjectImpl for ClockSource {}
-		impl ElementImpl for ClockSource {
-			fn provide_clock(&self) -> Option<gst::Clock> {
-				Some(glib::Object::new::<super::CycleClock>().upcast())
-			}
-		}
-		impl BinImpl for ClockSource {}
-	}
-	glib::wrapper! {
-		pub struct CycleClock(ObjectSubclass<cycle_clock::CycleClock>)
-			@extends gst::SystemClock, gst::Clock, gst::Object;
-	}
-	glib::wrapper! {
-		pub struct ClockSource(ObjectSubclass<cycle_clock::ClockSource>)
-			@extends gst::Bin, gst::Element, gst::Object;
-	}
+	use std::str::FromStr;
 
 	fn capture(source: gst::Element, ready: bool) -> Capture {
 		let settings = Settings {
@@ -562,45 +406,6 @@ mod tests {
 			|| true,
 		)
 		.unwrap()
-	}
-
-	#[test]
-	fn stalled_source_clock_does_not_hold_frames() {
-		gst::init().unwrap();
-		let capture = capture(glib::Object::new::<ClockSource>().upcast(), true);
-		let deadline = Instant::now() + Duration::from_secs(5);
-		let (mut previews, mut frames) = (0, 0);
-		while (previews < 4 || frames < 4) && Instant::now() < deadline {
-			assert!(!capture.failed());
-			let wait = gst::ClockTime::from_mseconds(50);
-			previews += usize::from(capture.preview.try_pull_sample(wait).is_some());
-			frames += usize::from(capture.frames.try_pull_sample(wait).is_some());
-		}
-		assert!(previews >= 4, "only {previews} preview pictures arrived");
-		assert!(
-			frames >= 4,
-			"only {frames} pictures reached the encoder sink"
-		);
-	}
-
-	/// A portal that only offers DMA-BUF stops its stream when the first attempt cannot
-	/// negotiate, so COSMIC has to start with the vendor's copy-based encoder; other
-	/// desktops keep the zero-copy order that costs less CPU.
-	#[test]
-	fn the_first_attempt_matches_the_gpu() {
-		assert_eq!(Mode::order(Gpu::Va, true)[0], Mode::VaCopy);
-		assert_eq!(Mode::order(Gpu::Nvidia, true)[0], Mode::NvidiaCopy);
-		assert_eq!(Mode::order(Gpu::Other, true)[0], Mode::VaCopy);
-		assert_eq!(Mode::order(Gpu::Va, false)[0], Mode::Va);
-		for copy_first in [true, false] {
-			for gpu in [Gpu::Va, Gpu::Nvidia, Gpu::Other] {
-				let order = Mode::order(gpu, copy_first);
-				assert_eq!(order.last(), Some(&Mode::Software), "{gpu:?}");
-				for mode in Mode::ALL {
-					assert!(order.contains(&mode), "{mode:?} missing for {gpu:?}");
-				}
-			}
-		}
 	}
 
 	/// The logged Hyprland format had no pixel aspect, and pipewiresrc's fixation of the

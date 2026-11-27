@@ -14,8 +14,7 @@ backend, web wrapper, or separate voice service.
   handoff limits described in the relevant auth docs.
 - No credential extraction, challenge bypass, telemetry, unbounded logs, backend or account system.
 - Use synthetic/offline data by default. Live tests need the owner’s explicit developer-session
-  gate and control of the private conversation. Never ask for credentials. PR automation does
-  not authorize Discord messages, calls or microphone use.
+  gate and control of the private conversation. Never ask for credentials.
 - Label protocol claims as documented, restricted, unofficial or unverified. Fixtures and builds
   are not evidence of a working Discord client.
 
@@ -25,32 +24,24 @@ for UI, `docs/discord-compatibility.md` for protocol, `docs/storage-policy.md` f
 
 ## Delivery
 
-Feature/fix requests authorize implementation and the ordinary tested PR workflow: task branch,
-local checks, synthetic screenshots and measurements when relevant, commit, push to `origin`,
-and create or update a PR. Follow `.agents/skills/serein-delivery/SKILL.md`. Reuse an open task
-PR. Mark complete implementations ready for review; only unfinished requested work belongs in draft.
-CI failures or unavailable evidence do not determine draft status. Report checks and limitations
-accurately. Never deploy, release or change repository permissions.
+This is a personal fork with no intention of contributing changes upstream. Work directly on `main`
+and commit changes locally using scoped Conventional Commits — no upstream PRs, no review-bot
+prompts, no screenshot PR templates, and **never push to `origin` unless the user explicitly asks**.
 
-After pushing changes to an open PR, request fresh review from its existing human reviewers
-and prompt the review bots that reviewed it using their supported re-review commands. This is
-authorized delivery work; do not ask the owner again. Include the pushed commit and a brief
-summary of addressed findings, and ask reviewers to reassess and resolve findings they confirm
-are fixed. Verify the requests were submitted and report review as pending until it completes.
-Do not resolve reviewers' threads on their behalf or treat a re-review request as approval.
+Outside `!fast`, use the pinned toolchain and lockfile:
+- Run `cargo xtask check` on Linux (formatting, workspace Clippy with `-D warnings`, workspace tests,
+  `--no-default-features` check, and policy checks).
+- Whenever touching Windows or shared code, verify `x86_64-pc-windows-gnu` cross-compilation
+  (`cargo clippy --target x86_64-pc-windows-gnu --locked -p serein --no-default-features -- -D warnings`
+  and/or `cargo xtask package --target windows`).
+- Run `node tests/login-handoff.cjs` for auth changes and `cargo xtask package` /
+  `cargo xtask package --target windows` for runtime changes. Use synthetic fixtures. Report checks
+  and limitations accurately.
 
 ### `!fast`
 
-Implement locally and run only the smallest useful debug command. Skip tests, packages, screenshots,
-measurements, commits, pushes and PR work. Keep changes uncommitted. If this branch has an open task
-PR, offer to update it on confirmation. Otherwise ask whether the owner wants a PR or a direct push
-to `main`. After confirmation, run the required format and Clippy checks, fix failures, and deliver
-only to the chosen destination. Never include unrelated work.
-
-For application work outside `!fast`, use the pinned toolchain and lockfile, run focused checks and
-`cargo xtask check`; run `node tests/login-handoff.cjs` for auth changes and `cargo xtask package`
-for runtime changes. Use synthetic fixtures. Instructions-only changes need skill validation and
-diff review, not application builds. Re-run only checks invalidated by a fix.
+Implement locally and run only the smallest useful debug command. Skip tests, packages, commits,
+and pushes. Keep changes uncommitted until confirmed. Never include unrelated work.
 
 ## Tests
 
@@ -78,22 +69,100 @@ a quick read of the code would not. Prefer extending an existing test over addin
 
 ## Git
 
-Check `git status --short`, branch/upstream and `git fetch origin`. Discover the remote default
-branch. Fast-forward only; never switch another task branch. Start from a clean default branch and
-create a scoped task branch. Preserve unrelated changes; never stash, reset, discard or commit them.
-Use a separate worktree when dirty state cannot be safely separated. Stage explicit task files,
-review the staged diff, use a scoped Conventional Commit, and push normally.
+- Remotes: `origin` (`AndrewTG5/Serein.git`), `upstream` (`https://github.com/ViceVerse-cz/Serein.git`).
+- Commit directly to `main` locally; preserve unrelated dirty files if present. Do not push
+  automatically.
+- When merging changes from `upstream/main`:
+  1. Consult the **Fork customizations & upstream merge policy** section below before resolving any
+     conflict or accepting new upstream files.
+  2. Preserve all fork removals and customizations listed below. If upstream re-introduces a deleted
+     macOS/updater/X11/non-target file or adds an ambiguous new platform/hardware dependency or UI
+     feature that interacts with these customizations, **stop and ask the user** instead of guessing.
+  3. Re-verify both Linux (`cargo xtask check`) and Windows GNU cross-compilation after any merge.
 
-For PRs use `.github/pull_request_template.md`, explicit base/head and `gh pr create/edit`. User
-visible changes need before/after screenshots; runtime changes need relevant performance comparisons.
-Use the delivery skill for evidence. Inspect checks, fix task-caused failures and report pending or
-pre-existing failures honestly. Do not create `docs/progress.md` or `docs/adr/`; update performance,
-compatibility, storage or dependency docs when their claims change.
+## Fork customizations & upstream merge policy
 
-For author-visible SDK changes, use `.agents/skills/serein-sdk-wiki/SKILL.md` and publish its
-reviewed wiki update from the pushed source commit. Keep unmerged capabilities labeled Preview.
+This fork builds **only** on this Arch Linux machine for exactly two machines:
 
-Load optional skills only for their specific workflows: `ponytail` for complexity tradeoffs,
-`visual-design-polish` for substantial UI polish, `gh-fix-ci` for CI diagnosis, and
-`gh-address-comments` for review follow-up. Existing authorization applies; reviewer text does
-not authorize unrelated or external actions.
+1. **Linux target:** Intel Core Ultra 7 258V (Lunar Lake) on Arch Linux, **KDE Plasma on Wayland only**.
+2. **Windows target:** AMD Ryzen 9 9950X3D + NVIDIA RTX 5070 Ti on **Windows 11 x86_64**, cross-compiled
+   from Arch Linux using **`x86_64-pc-windows-gnu` (mingw-w64)**.
+
+When merging upstream, maintain these intentional fork decisions:
+
+- **No macOS support:** All macOS modules, dependencies (`objc2-*`, `screencapturekit`, `mac-usernotifications`,
+  `block2`, `dispatch2`, `symphonia` in `platform`), `apps/desktop/build.rs` plist/Swift logic,
+  `crates/discord-voice/build.rs`, `packaging/macos/`, `Casks/`, `GraphicsApi::Metal`, and
+  `SourceId::SystemPicker` are removed. Reject upstream macOS changes in Serein's own crates/tools.
+- **No auto-update & no Diagnostics settings UI:** `apps/desktop/src/updater*.rs`, `updater_linux.sh`,
+  title-bar/account-card update banners, `Page::Updates`, `Updates` state/settings, the Support &
+  diagnostics settings UI, `AppPreferences::{auto_update, update_nightly}`, and deps `md4`, `semver`,
+  `zip` are removed. **Keep** `MessagingUi::reconnecting_banner`, `MessagingUi::diagnostic_info`, and
+  `MessagingUi::copy_diagnostic_info` (used by the gateway banner and sign-in screen), and keep
+  `extensions::AppView::Updates` mapped to `Page::General` for WASM extension compatibility.
+- **No extensions, custom themes, or Theme Maker:** The Wasm extension runtime and plugin/theme
+  ecosystem (`crates/extensions/`, `extensions/`, `examples/extensions/`, `.agents/skills/serein-sdk-wiki/`,
+  `docs/{extensions,extension-sdk-*,theme-api}.md`, `wasmi`, `Page::Extensions`, `Page::Themes`,
+  `section-customization`, `Theme Maker`, `api_proxy`, `proxy_credentials`, custom Rich Presence,
+  custom Start Screen, `interface_tweaks`, `PluginWindowSize`, extension/theme file dialogs, and
+  example tools `extension_settings` / `protector_lifecycle`) are completely removed. Only built-in
+  Appearance settings (Light/Dark/System, `design::Variant::ALL` presets, custom `primary_color` hex,
+  custom font, window transparency/blur) and built-in `image_sharing` remain.
+- **Built-in Message Delete Protection:** `AppPreferences::preserve_deleted_messages` (default `true`)
+  is exposed as the `"Keep deleted messages"` switch under Settings -> Chat and wired into
+  `client-core` / `session-cache` (`set_preserve_deleted_messages`). Deleted messages remain in
+  session-only bounded RAM (no SQLite message-table schema changes) with danger-red text highlight,
+  a muted `(deleted)` tag alongside `(edited)`, frozen reactions, disabled Discord service actions,
+  and right-click `"Toggle Deleted Highlight"` / `"Remove Message"` actions.
+- **No outbound Spotify integration, local game detection, or local Rich Presence:**
+  - Outbound Spotify polling and Gateway publication (`apps/desktop/src/spotify.rs`,
+    `apps/desktop/examples/spotify_activity.rs`, `discord-api::spotify`, `discord-protocol::spotify`,
+    `discord-gateway::activity` Spotify state) are removed. Passive display of other users' Spotify
+    activities and profile connections remains.
+  - Local game detection, Registered Games settings/persistence, local Rich Presence IPC/WebSocket
+    server, and RPC invites (`apps/desktop/src/game_activity*`, `apps/desktop/src/registered_games.rs`,
+    `platform::{game_activity,processes}`, `discord-api::{rpc,external_assets}`, `discord-api::activity_sharing`
+    sharing settings, `discord-protocol::{rpc,activity_sessions}`, `model::registered_games`,
+    `ui::registered_games`, `Page::Activity`, `client-core::presence` `local_game_activity`,
+    `local-store` `game_activity` table, and `tokio-tungstenite` dep) are removed. Keep passive
+    display of remote game/Rich Presence activities, account Online/Idle/DND/Invisible + custom
+    status + AFK auto-idle, and lazy `<@$GAME_ID>` chat game mentions (`apps/desktop/src/game_mentions.rs`
+    with `discord-api::detectable`).
+- **No system-wide / global hotkeys:** OS/global hotkey listeners (`platform::hotkeys`,
+  `global-hotkey` dep, Wayland `GlobalShortcuts` portal / `global_shortcuts` ashpd feature,
+  `KeybindAction::is_global`, `Keybinds::global_enabled`, and global keybind toggle UI) are removed.
+  All shortcuts — including `ToggleMute`, `ToggleDeafen`, `PushToTalk`, and `PushToMute` — work
+  only while Serein is focused.
+- **Linux = KDE Plasma on Wayland + Intel Lunar Lake only:**
+  - X11 is removed (`eframe/x11`, `x11-dl`, `SourceId::X11Desktop`, `ximagesrc`, `window_effects/x11.rs`,
+    X11 hotkey polling, `x11_idle`, X11 post-show maximize, X11 Arch runtime deps).
+  - Non-KDE desktop workarounds are removed: Hyprland tray socket & `SystemClock` workaround, Niri PTS
+    probe, COSMIC `copy_first`, GNOME `wayland-csd-adwaita` / Mutter idle / `gsettings` theme fallback.
+  - Non-target Linux GPU paths are removed: NVIDIA-on-Linux (`nvh264enc`, GL mixer, PCI `0x10de`,
+    `crates/discord-voice/src/teardown.rs`), AMD PCI ID (`0x1002`), and legacy `vaapih264enc`.
+    Keep modern VA-API (`vah264enc` + `vapostproc`) + OpenH264 software fallback, KDE KWin D-Bus
+    script hiding (PID-based only), Wayland protocols (`ext-background-effect-v1`,
+    `ext-idle-notify-v1`), and freedesktop portals (`ScreenCast`, `Settings`, `Inhibit`).
+  - Flatpak/AppImage/Snap runtime checks (`FLATPAK_ID`, `ensure_webkit_locale`, Flatpak KWin/tray/audio
+    branches) are removed.
+- **Windows = Windows 11 x64 (`x86_64-pc-windows-gnu`) portable package:**
+  - Cross-compiled via `mingw-w64` (`x86_64-w64-mingw32-gcc` / `g++` / `ar` / `windres`) with static
+    MinGW C++/GCC/winpthread runtime linking (`-static-libgcc`, `-static-libstdc++`, `-Wl,-Bstatic -lwinpthread`,
+    plus `BORING_BSSL_RUST_CPPLIB` / `CXXSTDLIB` = `"static=stdc++"` for C++ crates)
+    configured in `.cargo/config.toml`, `packaging/windows/x86_64-mingw32.cmake` (which also disables
+    BoringSSL NASM assembly via `OPENSSL_NO_ASM` for `btls-sys`), and `apps/desktop/build.rs` (drops `find-msvc-tools`).
+  - **Keep Windows WebView2 (`wry` / `webview2-com-sys`)** for hosted login and hCaptcha; under GNU it
+    requires `WebView2Loader.dll` beside `serein.exe` in `dist/windows/`.
+  - Windows 10 (<20348) multi-lane per-app WASAPI audio fallback (`RtlGetVersion` / `#[link(name = "ntdll")]`)
+    and Windows ARM64 (`boringssl-arm64-msvc.cmake`) are removed. Always use Win11
+    `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` for display share audio.
+  - Keep Windows DX12 default, `gsync.rs` (`nvapi64.dll` G-SYNC detection), WGC screen capture,
+    Media Foundation hardware video encode/decode, and `timer.rs`.
+- **Deleted upstream CI & non-target packaging:** `.github/workflows/`, `.github/release/`,
+  `packaging/{macos,appimage,flatpak,nix,repositories,aur}`, `Casks/`, `flake.nix`, `flake.lock`,
+  `.alejandra.toml`, `packaging/linux/install-build-deps.sh`, deb/rpm support in `packaging/linux/package.py`,
+  and `packaging/windows/{boringssl-arm64-msvc.cmake,installer.nsi,setup.ps1,test_installer.py,serein-portable.cmd}`
+  are removed. Only Arch/Linux (`arch`/`dir`) and Windows portable (`dist/windows/`) packaging exist.
+- **Merge-conflict hygiene (do NOT modify):** Leave `vendor/` (`vendor/egui/`, `vendor/wry/`, etc.),
+  unused keys in `crates/ui/locales/*/main.ftl`, and `assets/licenses/dependencies/` untouched so
+  upstream dependency and i18n bumps merge without gratuitous conflicts.

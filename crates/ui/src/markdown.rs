@@ -1538,7 +1538,37 @@ impl Formatted {
 		surface: &mut crate::select::Surface,
 		card_surface: crate::design::MessageCardSurface,
 	) {
-		self.show_search(
+		let _ = self.show_references_bounds(
+			ui,
+			opening,
+			users,
+			source,
+			profile,
+			references,
+			media,
+			surface,
+			card_surface,
+		);
+	}
+	#[allow(clippy::too_many_arguments)]
+	pub fn show_references_bounds(
+		&self,
+		ui: &mut egui::Ui,
+		opening: &mut Option<String>,
+		users: &[model::User],
+		source: Option<&crate::mentions::MentionSource<'_>>,
+		profile: &mut crate::profiles::ProfileSession,
+		references: (
+			&[model::Channel],
+			&mut Option<Id>,
+			&[model::Guild],
+			&[model::permissions::Role],
+		),
+		media: (&mut crate::avatars::Avatars, bool, &mut u32),
+		surface: &mut crate::select::Surface,
+		card_surface: crate::design::MessageCardSurface,
+	) -> egui::Rect {
+		self.show_search_bounds(
 			ui,
 			opening,
 			users,
@@ -1549,7 +1579,7 @@ impl Formatted {
 			surface,
 			"",
 			card_surface,
-		);
+		)
 	}
 	#[allow(clippy::too_many_arguments)]
 	pub fn show_search(
@@ -1570,6 +1600,38 @@ impl Formatted {
 		query: &str,
 		card_surface: crate::design::MessageCardSurface,
 	) {
+		let _ = self.show_search_bounds(
+			ui,
+			opening,
+			users,
+			source,
+			profile,
+			references,
+			media,
+			surface,
+			query,
+			card_surface,
+		);
+	}
+	#[allow(clippy::too_many_arguments)]
+	fn show_search_bounds(
+		&self,
+		ui: &mut egui::Ui,
+		opening: &mut Option<String>,
+		users: &[model::User],
+		source: Option<&crate::mentions::MentionSource<'_>>,
+		profile: &mut crate::profiles::ProfileSession,
+		references: (
+			&[model::Channel],
+			&mut Option<Id>,
+			&[model::Guild],
+			&[model::permissions::Role],
+		),
+		media: (&mut crate::avatars::Avatars, bool, &mut u32),
+		surface: &mut crate::select::Surface,
+		query: &str,
+		card_surface: crate::design::MessageCardSurface,
+	) -> egui::Rect {
 		let (channels, channel, guilds, roles) = references;
 		let (images, demo, revealed) = media;
 		// Relative timestamps age without input; a coarse tick keeps them honest without a timer.
@@ -1603,7 +1665,7 @@ impl Formatted {
 			line,
 			card_surface,
 		};
-		self.show_run(ui, &self.spans, &mut render, false);
+		self.show_run(ui, &self.spans, &mut render, false)
 	}
 	/// One wrapped paragraph flow. `quoted` marks the nested run inside a quote rail, where
 	/// another rail would repeat the indent instead of ending it.
@@ -1613,7 +1675,7 @@ impl Formatted {
 		spans: &[(String, Style)],
 		render: &mut Render<'_>,
 		quoted: bool,
-	) {
+	) -> egui::Rect {
 		let line = render.line;
 		ui.allocate_ui_with_layout(
 			egui::vec2(ui.available_width(), 0.0),
@@ -2086,8 +2148,10 @@ impl Formatted {
 					}
 					start += count;
 				}
+				ui.min_rect()
 			},
-		);
+		)
+		.inner
 	}
 	/// Full-width framed block: optional language header with a copy control, then the
 	/// highlighted, wrapped, selectable monospace text.

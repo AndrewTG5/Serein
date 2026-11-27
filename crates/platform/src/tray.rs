@@ -17,7 +17,7 @@ pub enum Event {
 
 impl Event {
 	/// Whether the window comes forward for this event; voice actions work from the tray alone.
-	#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+	#[cfg(any(target_os = "windows", target_os = "linux"))]
 	fn restores(self) -> bool {
 		matches!(self, Self::Show | Self::Quit | Self::Unavailable)
 	}
@@ -37,7 +37,7 @@ pub struct Menu<'a> {
 }
 
 /// The last [`Menu`] a tray was given, owned, so an unchanged frame costs one comparison.
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct MenuState {
 	account: Option<String>,
@@ -47,7 +47,7 @@ struct MenuState {
 	deafened: bool,
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 enum Row {
 	/// A line of text that cannot be chosen.
 	Info(String),
@@ -61,7 +61,7 @@ enum Row {
 	},
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 impl MenuState {
 	/// A service name as one bounded line of menu text.
 	fn line(text: &str) -> impl Iterator<Item = char> + '_ {
@@ -165,18 +165,14 @@ fn update_voice_state(
 }
 
 pub const fn supported() -> bool {
-	cfg!(any(
-		target_os = "windows",
-		target_os = "macos",
-		target_os = "linux"
-	))
+	cfg!(any(target_os = "windows", target_os = "linux"))
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[cfg(any(target_os = "windows", test))]
 #[derive(Default)]
 struct Events(std::cell::Cell<u8>);
 
-#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[cfg(any(target_os = "windows", test))]
 impl Events {
 	fn push(&self, event: Event) {
 		self.0.set(self.0.get() | event as u8);
@@ -206,17 +202,10 @@ pub use linux::Tray;
 #[cfg(target_os = "windows")]
 pub use native::Tray;
 
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-#[path = "tray/macos.rs"]
-mod macos;
-#[cfg(target_os = "macos")]
-pub use macos::Tray;
-
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub struct Tray;
 
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 impl Tray {
 	pub fn new(
 		_window: std::sync::Arc<winit::window::Window>,

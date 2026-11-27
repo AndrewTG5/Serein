@@ -13,7 +13,6 @@ pub(super) struct Settings {
 	pub(super) editor: crate::profile_edit::Editor,
 	pub(super) notifications: crate::notification_settings::Navigation,
 	pub(super) messaging_permissions: crate::messaging_permissions::Navigation,
-	pub(super) games: crate::registered_games::Page,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -26,20 +25,15 @@ enum Page {
 	Chat,
 	MessagingPermissions,
 	Notifications,
-	/// Discord's Registered Games: activity sharing, the current game and Added Games.
-	Activity,
 	Voice,
 	Keybinds,
 	/// Display language and clock style.
 	LanguageTime,
 	Storage,
-	Updates,
-	Extensions,
-	Themes,
 }
 impl Page {
 	/// Every page in sidebar order; the narrow-window page picker lists them the same way.
-	const ALL: [Self; 15] = [
+	const ALL: [Self; 11] = [
 		Self::Account,
 		Self::Profile,
 		Self::MessagingPermissions,
@@ -49,16 +43,11 @@ impl Page {
 		Self::Notifications,
 		Self::Voice,
 		Self::Keybinds,
-		Self::Activity,
 		Self::LanguageTime,
 		Self::General,
-		Self::Updates,
-		Self::Themes,
-		Self::Extensions,
 	];
-	/// Sidebar sections: account-level choices first, then how this app looks and behaves,
-	/// then community add-ons.
-	const SECTIONS: [(&'static str, &'static [Self]); 3] = [
+	/// Sidebar sections: account-level choices first, then how this app looks and behaves.
+	const SECTIONS: [(&'static str, &'static [Self]); 2] = [
 		(
 			"section-user",
 			&[
@@ -76,21 +65,15 @@ impl Page {
 				Self::Notifications,
 				Self::Voice,
 				Self::Keybinds,
-				Self::Activity,
 				Self::LanguageTime,
 				Self::General,
-				Self::Updates,
 			],
 		),
-		("section-customization", &[Self::Themes, Self::Extensions]),
 	];
-	/// The pages that make sense before signing in: how the app looks and starts, its language
-	/// and its updates. Everything else needs an account or a session.
+	/// The pages that make sense before signing in: how the app looks and starts and its
+	/// language. Everything else needs an account or a session.
 	fn signed_out(self) -> bool {
-		matches!(
-			self,
-			Self::Appearance | Self::LanguageTime | Self::General | Self::Updates
-		)
+		matches!(self, Self::Appearance | Self::LanguageTime | Self::General)
 	}
 	/// Whether the page is offered: every page when signed in, the few above when not.
 	fn offered(self, signed_out: bool) -> bool {
@@ -106,13 +89,9 @@ impl Page {
 			Self::Chat => "page-chat",
 			Self::MessagingPermissions => "page-messaging-permissions",
 			Self::Notifications => "page-notifications",
-			Self::Activity => "page-registered-games",
 			Self::Voice => "page-voice",
 			Self::Keybinds => "page-keybinds",
 			Self::Storage => "page-storage",
-			Self::Updates => "page-updates",
-			Self::Extensions => "page-extensions",
-			Self::Themes => "page-themes",
 		}
 	}
 	fn label(self, language: Language) -> String {
@@ -128,13 +107,9 @@ impl Page {
 			Self::Chat => "description-chat",
 			Self::MessagingPermissions => "description-messaging-permissions",
 			Self::Notifications => "description-notifications",
-			Self::Activity => "description-registered-games",
 			Self::Voice => "description-voice",
 			Self::Keybinds => "description-keybinds",
 			Self::Storage => "description-storage",
-			Self::Updates => "description-updates",
-			Self::Extensions => "description-extensions",
-			Self::Themes => "description-themes",
 		}
 	}
 	fn description(self, language: Language) -> String {
@@ -145,22 +120,19 @@ impl Page {
 			Self::Account => "my account profile logout",
 			Self::Profile => "profile edit display name about me bio pronouns color colour",
 			Self::General => {
-				"general windows macos linux login menu bar startup autostart automatically open minimized minimize close tray background title bar caption window buttons decorations borderless tiling graphics gpu adapter render discrete integrated hardware acceleration performance battery vrr variable refresh rate steady refresh rate g-sync gsync freesync adaptive sync flicker flickering steady frame rate fps vsync"
+				"general windows linux login menu bar startup autostart automatically open minimized minimize close tray background title bar caption window buttons decorations borderless tiling graphics gpu adapter render discrete integrated hardware acceleration performance battery vrr variable refresh rate steady refresh rate g-sync gsync freesync adaptive sync flicker flickering steady frame rate fps vsync"
 			}
 			Self::Appearance => {
 				"appearance customization font typography import ttf otf primary accent hex window effects transparency blur gradient names cosmetics decorations theme dark light system mode zoom scale layout sidebar width people members member list reset colour color preset"
 			}
 			Self::Chat => {
-				"chat messages media reading animate animated gifs autoplay hide image links confirm confirmation external browser smooth scrolling scroll speed motion trackpad wheel hidden channels channel list reset emoji emojis nitro fake suggestions autocomplete locked emoticons chat box automatically convert"
+				"chat messages media reading animate animated gifs autoplay hide image links confirm confirmation external browser smooth scrolling scroll speed motion trackpad wheel hidden channels channel list reset emoji emojis nitro fake suggestions autocomplete locked emoticons chat box automatically convert keep deleted messages protector"
 			}
 			Self::MessagingPermissions => {
 				"messaging permissions spam filters direct messages dm friend requests personalized connected games"
 			}
 			Self::Notifications => {
 				"notifications desktop system alerts overview sounds badges message ring idle away afk timeout lock locked phone mobile push"
-			}
-			Self::Activity => {
-				"game activity playing osu status presence sharing registered games added current game detection detected process program executable rename wrong add hide last played"
 			}
 			Self::Voice => {
 				"voice video camera preview audio microphone speakers devices volume gain noise suppression push to talk"
@@ -169,14 +141,9 @@ impl Page {
 				"language time clock 12 hour 24 hour am pm format locale translation"
 			}
 			Self::Storage => "data privacy local storage clear cache drafts credentials",
-			Self::Updates => {
-				"updates auto update release channel production stable nightly download restart version check diagnostics issue bug system info debug"
-			}
 			Self::Keybinds => {
 				"system keybinds keyboard shortcuts custom default formatting navigation"
 			}
-			Self::Extensions => "extensions plugins shop store catalog import community tools",
-			Self::Themes => "themes shop store catalog import community appearance colors",
 		};
 		keywords.contains(query)
 			|| self.label(language).to_lowercase().contains(query)
@@ -209,47 +176,7 @@ fn gpu_description(language: Language, preference: model::GpuPreference) -> Stri
 }
 
 impl MessagingUi {
-	pub(super) fn open_extension_settings(&mut self, view: extensions::AppView) {
-		self.settings.page = match view {
-			extensions::AppView::Settings => Page::General,
-			extensions::AppView::Account => Page::Account,
-			extensions::AppView::ProfileSettings => Page::Profile,
-			extensions::AppView::Appearance => Page::Appearance,
-			extensions::AppView::MessagingPermissions => Page::MessagingPermissions,
-			extensions::AppView::Notifications => Page::Notifications,
-			extensions::AppView::Activity => Page::Activity,
-			extensions::AppView::Extensions => Page::Extensions,
-			extensions::AppView::Themes => Page::Themes,
-			extensions::AppView::VoiceSettings => Page::Voice,
-			extensions::AppView::Keybinds => Page::Keybinds,
-			extensions::AppView::Storage => Page::Storage,
-			extensions::AppView::Updates => Page::Updates,
-			_ => return,
-		};
-		self.settings.query.clear();
-		self.settings.open = true;
-	}
-
-	pub(super) fn theme_preview_navigation(&mut self, ui: &mut egui::Ui) {
-		if self.extensions.begin_gallery_preview(ui.ctx()) {
-			self.settings.open = false;
-		}
-		if self.settings.open {
-			self.extensions.stop_theme_preview(ui.ctx());
-		} else if self.extensions.theme_preview_bar(
-			ui,
-			if self.shows_title_bar() {
-				design::TRAFFIC_LIGHT_INSET
-			} else {
-				0.0
-			},
-		) {
-			self.settings.open = true;
-			self.settings.page = Page::Themes;
-			self.settings.query.clear();
-		}
-	}
-	/// Opens settings on the last viewed page, as the macOS Settings menu item does.
+	/// Opens settings on the last viewed page.
 	pub fn open_settings(&mut self) {
 		self.settings.open = true;
 	}
@@ -276,11 +203,6 @@ impl MessagingUi {
 		let mut commands = Vec::new();
 		self.settings_modal(ctx, state, &mut commands, true);
 	}
-	pub fn open_update_settings(&mut self) {
-		self.settings.open = true;
-		self.settings.page = Page::Updates;
-		self.settings.query.clear();
-	}
 
 	pub(super) fn keybinds_shortcut(&mut self, ctx: &egui::Context) {
 		if !self.server_settings.is_open()
@@ -305,17 +227,6 @@ impl MessagingUi {
 		}
 	}
 
-	pub fn extension_settings_page(&self) -> Option<extensions::ExtensionKind> {
-		if !self.settings.open {
-			return None;
-		}
-		match self.settings.page {
-			Page::Themes => Some(extensions::ExtensionKind::Theme),
-			Page::Extensions => Some(extensions::ExtensionKind::Plugin),
-			_ => None,
-		}
-	}
-
 	pub fn voice_settings_open(&self) -> bool {
 		self.settings.open && self.settings.page == Page::Voice
 	}
@@ -326,16 +237,9 @@ impl MessagingUi {
 		self.settings.query.clear();
 	}
 
-	/// Fixture-only entry point: opens the theme maker on the requested editor tab.
-	#[cfg(feature = "demo")]
-	pub fn preview_theme_maker(&mut self, tab: &str) {
-		self.preview_settings("themes");
-		self.extensions.preview_theme_maker(tab);
-	}
 	/// Fixture-only entry point for the native offline settings preview.
 	pub fn preview_settings(&mut self, page: &str) {
 		self.settings.open = true;
-		// A label wins; keywords still reach pages that were merged or renamed ("activity").
 		if let Some(page) = Page::ALL
 			.into_iter()
 			.find(|candidate| {
@@ -415,18 +319,8 @@ impl MessagingUi {
 						bottom: 24,
 					}))
 					.show(ui, |ui| {
-						let editing_theme =
-							self.settings.page == Page::Themes && self.extensions.editing_theme();
-						let heading = if editing_theme {
-							self.language.text("theme-maker")
-						} else {
-							self.settings.page.label(self.language)
-						};
-						let description = if editing_theme {
-							self.language.text("theme-maker-description")
-						} else {
-							self.settings.page.description(self.language)
-						};
+						let heading = self.settings.page.label(self.language);
+						let description = self.settings.page.description(self.language);
 						ui.horizontal_top(|ui| {
 							ui.vertical(|ui| {
 								ui.spacing_mut().item_spacing.y = 2.0;
@@ -466,16 +360,8 @@ impl MessagingUi {
 								});
 						}
 						ui.add_space(16.0);
-						if self.settings.page == Page::Themes && self.extensions.editing_theme() {
-							self.extensions.theme_editor_toolbar(ui);
-							ui.add_space(12.0);
-						}
 						egui::ScrollArea::vertical()
-							.id_salt((
-								"settings-content",
-								self.settings.page as u8,
-								self.extensions.theme_editor_tab_key(),
-							))
+							.id_salt(("settings-content", self.settings.page as u8))
 							.auto_shrink([false, false])
 							.show(ui, |ui| {
 								crate::dialog::page_fade(
@@ -527,7 +413,6 @@ impl MessagingUi {
 									Page::Notifications => {
 										self.notification_settings(ui, state.demo)
 									}
-									Page::Activity => self.activity_settings(ui, state),
 									Page::Voice => self.voice_settings_content(
 										ui,
 										state.demo,
@@ -535,18 +420,11 @@ impl MessagingUi {
 										false,
 									),
 									Page::Storage => self.storage_page(ui, state),
-									Page::Updates => self.update_settings(ui, state.demo),
 									Page::Keybinds => crate::keybinds::show(
 										ui,
 										&mut self.keybinds,
 										&mut self.keybind_capture,
-										self.global_keybind_status,
 									),
-									Page::Extensions | Page::Themes => {
-										self.extensions
-											.select_themes(self.settings.page == Page::Themes);
-										self.extensions.settings(ui, state);
-									}
 								}
 								if state.demo {
 									ui.add_space(20.0);
@@ -948,7 +826,7 @@ impl MessagingUi {
 			}
 			design::card_divider(ui);
 		}
-		#[cfg(any(target_os = "windows", target_os = "macos"))]
+		#[cfg(target_os = "windows")]
 		{
 			let label = language.text("general-hide-title-bar");
 			let description = language.text("general-hide-title-bar-description");
@@ -956,14 +834,8 @@ impl MessagingUi {
 			design::card_divider(ui);
 		}
 		ui.add_enabled_ui(self.tray_available, |ui| {
-			let label = language.text(if cfg!(target_os = "macos") {
-				"general-keep-menu-bar"
-			} else {
-				"general-keep-system-tray"
-			});
-			let description = language.text(if cfg!(target_os = "macos") {
-				"general-menu-bar-description"
-			} else if cfg!(target_os = "linux") {
+			let label = language.text("general-keep-system-tray");
+			let description = language.text(if cfg!(target_os = "linux") {
 				"general-linux-tray-description"
 			} else {
 				"general-windows-tray-description"
@@ -1142,36 +1014,29 @@ impl MessagingUi {
 
 	/// Primary colour picker with its reset; shared by Settings > Appearance and setup.
 	pub(crate) fn primary_color_row(&mut self, ui: &mut egui::Ui) {
-		let themed_accent = design::theme_sets_accent(ui.visuals().dark_mode);
 		design::row(
 			ui,
 			"settings-appearance-settings-primary-color",
-			Some(if themed_accent {
-				"settings-appearance-settings-the-active-theme-brings-its-own-accent-it-takes-over"
-			} else {
-				"settings-appearance-settings-used-for-buttons-selection-and-message-highlights"
-			}),
+			Some("settings-appearance-settings-used-for-buttons-selection-and-message-highlights"),
 			|ui| {
-				ui.add_enabled_ui(!themed_accent, |ui| {
-					if self.primary_color.is_some()
-						&& design::text_action(
-							ui,
-							&crate::i18n::translate("settings-appearance-settings-reset"),
-						)
-						.clicked()
-					{
-						self.primary_color = None;
-					}
-					let mut color = self.primary_color.unwrap_or(design::DEFAULT_PRIMARY_COLOR);
-					if design::color_edit(ui, &mut color)
-						.on_hover_text(crate::i18n::translate(
-							"settings-appearance-settings-choose-primary-color",
-						))
-						.changed()
-					{
-						self.primary_color = Some(color);
-					}
-				});
+				if self.primary_color.is_some()
+					&& design::text_action(
+						ui,
+						&crate::i18n::translate("settings-appearance-settings-reset"),
+					)
+					.clicked()
+				{
+					self.primary_color = None;
+				}
+				let mut color = self.primary_color.unwrap_or(design::DEFAULT_PRIMARY_COLOR);
+				if design::color_edit(ui, &mut color)
+					.on_hover_text(crate::i18n::translate(
+						"settings-appearance-settings-choose-primary-color",
+					))
+					.changed()
+				{
+					self.primary_color = Some(color);
+				}
 			},
 		);
 	}
@@ -1197,6 +1062,15 @@ impl MessagingUi {
 				"settings-convert-emoticons",
 				Some("settings-convert-emoticons-description"),
 				&mut self.convert_emoticons,
+			);
+			design::card_divider(ui);
+			design::switch(
+				ui,
+				"Keep deleted messages",
+				Some(
+					"Keep messages already seen in this session visible after deletion. Cleared when turned off, signed out, or restarted.",
+				),
+				&mut self.preserve_deleted_messages,
 			);
 		});
 		design::group(
@@ -1233,109 +1107,30 @@ impl MessagingUi {
 		);
 	}
 
-	/// Built-in presets plus enabled community themes, one swatch each.
+	/// Built-in colour presets, one swatch each.
 	pub(crate) fn colour_preset_settings(&mut self, ui: &mut egui::Ui) {
 		let current = design::variant();
-		let mut presets: Vec<_> = design::Variant::ALL
-			.into_iter()
-			.map(|variant| {
-				(
-					Some(variant),
-					None,
-					variant.label().to_owned(),
-					design::builtin_colors(ui.visuals().dark_mode, variant),
-				)
-			})
-			.collect();
-		presets.extend(self.extensions.entries.iter().filter_map(|entry| {
-			if !entry.enabled || entry.manifest.kind != extensions::ExtensionKind::Theme {
-				return None;
-			}
-			Some((
-				None,
-				Some(entry.manifest.id.clone()),
-				entry.manifest.name.clone(),
-				design::theme_preview_palette(ui, entry.theme_preview.as_ref()?),
-			))
-		}));
+		let dark = ui.visuals().dark_mode;
 		design::group(
 			ui,
 			&crate::i18n::translate("settings-colour-preset-settings-colour-preset"),
 			|ui| {
 				ui.horizontal_wrapped(|ui| {
 					ui.spacing_mut().item_spacing = egui::vec2(12.0, 10.0);
-					for (variant, id, label, swatch) in presets {
-						let selected = if let Some(active) = &self.extensions.active_theme {
-							id.as_ref() == Some(active)
-						} else {
-							variant == Some(current)
-						};
-						let response = preset_swatch(ui, &label, &swatch, selected);
-						if response.on_hover_text(&label).clicked()
-							&& !selected && !self.extensions.busy
-						{
-							if let Some(variant) = variant {
-								design::set_variant(variant);
-								design::apply(ui.ctx());
-								self.theme_variant_changed = Some(variant);
-							}
-							self.extensions
-								.queue(ui.ctx(), crate::ExtensionRequest::SelectTheme { id });
+					for variant in design::Variant::ALL {
+						let label = variant.label();
+						let swatch = design::builtin_colors(dark, variant);
+						let selected = variant == current;
+						let response = preset_swatch(ui, label, &swatch, selected);
+						if response.on_hover_text(label).clicked() && !selected {
+							design::set_variant(variant);
+							design::apply(ui.ctx());
+							self.theme_variant_changed = Some(variant);
 						}
 					}
 				});
 			},
 		);
-	}
-
-	fn activity_settings(&mut self, ui: &mut egui::Ui, state: &State) {
-		design::card(ui, |ui| {
-			design::switch(
-				ui,
-				"settings-activity-settings-share-game-activity",
-				Some(
-					"settings-activity-settings-detect-running-games-and-ask-discord-to-share-them-as",
-				),
-				&mut self.share_game_activity,
-			);
-			design::card_divider(ui);
-			let playing = self.own_game.is_some() || self.running_game.is_some();
-			let action = if self.share_game_activity && state.gateway_connected && !state.demo {
-				if self.discord_activity_sharing == Some(false) {
-					Some(("settings-activity-enable-on-discord", true))
-				} else if self.discord_activity_sharing_retry {
-					Some(("settings-activity-check-again", false))
-				} else {
-					None
-				}
-			} else {
-				None
-			};
-			// The game itself is shown under Current Game; this row is about sharing it.
-			let title = if !self.share_game_activity {
-				"settings-activity-sharing-is-off"
-			} else if playing {
-				"settings-activity-sharing-your-game"
-			} else {
-				"settings-activity-looking"
-			};
-			let detail = if state.demo {
-				"settings-activity-demo-detail"
-			} else {
-				self.game_activity_status
-			};
-			design::row(ui, title, (!detail.is_empty()).then_some(detail), |ui| {
-				if let Some((label, enable)) = action {
-					ui.add_enabled_ui(!self.discord_activity_sharing_busy, |ui| {
-						if design::button(ui, label, design::ButtonKind::Outline).clicked() {
-							self.discord_activity_sharing_request = Some(enable);
-						}
-					});
-				}
-			});
-		});
-		ui.add_space(24.0);
-		self.registered_games_settings(ui, state.demo);
 	}
 
 	fn storage_page(&mut self, ui: &mut egui::Ui, state: &State) {

@@ -158,23 +158,6 @@ pub fn encode_afk_timeout(current: &Settings, secs: u32) -> Result<String, Decod
 	Ok(STANDARD.encode(patch))
 }
 
-/// Replace only this preference; retain status, custom status and unknown status fields.
-pub fn encode_patch(current: &Settings, enabled: bool) -> Result<String, DecodeError> {
-	let mut status = Vec::new();
-	for field in fields(&current.status_wire)? {
-		if field.number != 3 {
-			status.extend_from_slice(field.raw);
-		}
-	}
-	integer_wrapper(3, u64::from(enabled), &mut status);
-	if status.len() > MAX_STATUS_BYTES {
-		return Err(DecodeError);
-	}
-	let mut patch = Vec::new();
-	message(11, &status, &mut patch);
-	Ok(STANDARD.encode(patch))
-}
-
 /// Status and custom status from the same settings field activity sharing already preserves.
 pub fn account_presence(settings: &Settings) -> Result<model::OwnPresence, DecodeError> {
 	let mut status = None;
@@ -384,16 +367,6 @@ mod tests {
 		let saved = decode_response(&response(&roundtrip)).unwrap();
 		assert!(!saved.enabled);
 		assert_eq!(account_presence(&saved).unwrap(), edited);
-		let patch = STANDARD
-			.decode(encode_patch(&current, true).unwrap())
-			.unwrap();
-		let root = fields(&patch).unwrap();
-		assert_eq!(root.len(), 1);
-		assert_eq!(root[0].number, 11);
-		assert!(root[0].message().unwrap().starts_with(&preserved));
-		let mut saved = vec![10, 2, 24, 8];
-		saved.extend_from_slice(&patch);
-		assert!(decode_response(&response(&saved)).unwrap().enabled);
 		assert!(decode_response(&response(&[10, 0])).unwrap().enabled);
 		assert!(
 			!decode_response(&response(&[10, 0, 90, 2, 26, 0]))

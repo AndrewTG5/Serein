@@ -6,10 +6,10 @@ mod audio_linux;
 #[cfg(all(test, not(target_os = "windows")))]
 #[path = "screen/audio_windows.rs"]
 mod audio_windows;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
 #[path = "screen/capture.rs"]
 mod capture;
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, target_os = "windows"))]
 #[path = "screen/convert.rs"]
 mod convert;
 #[cfg(target_os = "linux")]
@@ -37,7 +37,7 @@ use std::sync::{
 	mpsc,
 };
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
 use std::time::{Duration, Instant};
 
 pub const MAX_RAW_BYTES: usize = 3840 * 2160 * 4;
@@ -84,35 +84,21 @@ pub fn audio_supported() -> bool {
 }
 
 pub fn supported() -> bool {
-	cfg!(any(
-		target_os = "macos",
-		target_os = "windows",
-		target_os = "linux"
-	))
+	cfg!(any(target_os = "windows", target_os = "linux"))
 }
 
 pub fn sources() -> Result<Vec<Source>, &'static str> {
 	#[cfg(target_os = "linux")]
 	{
-		let mut sources = vec![Source {
+		Ok(vec![Source {
 			id: SourceId::Portal,
 			name: "Choose in the system picker".into(),
 			width: 0,
 			height: 0,
 			refresh_hz: 0,
-		}];
-		if linux::x11_session() {
-			sources.push(Source {
-				id: SourceId::X11Desktop,
-				name: "Entire X11 desktop · all monitors · no portal".into(),
-				width: 0,
-				height: 0,
-				refresh_hz: 0,
-			});
-		}
-		Ok(sources)
+		}])
 	}
-	#[cfg(not(target_os = "linux"))]
+	#[cfg(target_os = "windows")]
 	capture::sources()
 }
 
@@ -163,12 +149,9 @@ impl Worker {
 		};
 		let (worker_stop, worker_ready, worker_keyframe) =
 			(stop.clone(), ready.clone(), keyframe.clone());
-		let teardown = crate::teardown::Thread::start();
 		std::thread::Builder::new()
 			.name("screen-encoder".into())
 			.spawn(move || {
-				// Declared first so it is released last, after the pipeline and encoder.
-				let _teardown = teardown;
 				// The MFT event poll and capture pacing sleep 1 ms at a time.
 				let _resolution = crate::timer::Resolution::acquire();
 				let finished_ready = worker_ready.clone();
@@ -189,7 +172,7 @@ impl Worker {
 					&wake,
 				)
 				.map_err(Cow::Borrowed);
-				#[cfg(not(target_os = "linux"))]
+				#[cfg(target_os = "windows")]
 				let result = encode_loop(
 					settings,
 					worker_stop,
@@ -282,7 +265,7 @@ impl Drop for Worker {
 
 /// Captures, encodes and sends frames until the share stops or capture fails. A failure's
 /// reason is owned so it can carry the Windows error code of a failed audio capture.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
 #[allow(clippy::too_many_arguments)] // Media outputs of one explicitly started capture.
 fn encode_loop(
 	settings: Settings,
@@ -304,9 +287,7 @@ fn encode_loop(
 	let origin = Instant::now();
 	let (raw_send, raw) = mpsc::sync_channel(1);
 	let capture_stop = Arc::new(AtomicBool::new(false));
-	#[cfg(target_os = "windows")]
 	let raw_pending = Arc::new(AtomicBool::new(false));
-	#[cfg(target_os = "windows")]
 	let _native = capture::Capture::start(
 		settings,
 		raw_send,
@@ -315,17 +296,6 @@ fn encode_loop(
 		ready.clone(),
 		audio_epoch,
 		raw_pending.clone(),
-		stop.clone(),
-	)?;
-	// The worker's stop also reaches a pending macOS picker, so call teardown closes it now.
-	#[cfg(not(target_os = "windows"))]
-	let _native = capture::Capture::start(
-		settings,
-		raw_send,
-		audio,
-		capture_stop.clone(),
-		ready.clone(),
-		audio_epoch,
 		stop.clone(),
 	)?;
 	let mut encoding = None;
@@ -433,22 +403,7 @@ fn encode_loop(
 			keyframe.store(true, Ordering::Release);
 		}
 		// Retain one current source snapshot, never encoded media, for a viewer's keyframe
-		// request on an unchanged desktop. VideoToolbox takes packed BGRA at the stream size
-		// (ScreenCaptureKit already scales); other encoders convert the source in one pass.
-		#[cfg(target_os = "macos")]
-		{
-			let pixels = fit_frame(
-				latest_frame.take().expect("latest screen frame"),
-				settings.width,
-				settings.height,
-			)?;
-			latest_frame = Some(RawFrame {
-				width: settings.width,
-				height: settings.height,
-				stride: settings.width as usize * 4,
-				data: pixels,
-			});
-		}
+		// request on an unchanged desktop. Encoders convert the source in one pass.
 		let force_keyframe = keyframe.swap(false, Ordering::AcqRel);
 		let (data, is_keyframe) = encoding.as_mut().expect("secure screen encoder").encode(
 			latest_frame.as_ref().expect("latest screen frame"),
@@ -476,7 +431,7 @@ fn encode_loop(
 	Ok(())
 }
 
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, target_os = "windows"))]
 fn retain_screen_frame(
 	latest: &mut Option<RawFrame>,
 	frame: Option<RawFrame>,
@@ -491,10 +446,9 @@ fn retain_screen_frame(
 	Ok(ready && latest.is_some() && (fresh || keyframe))
 }
 
-/// Screen encoder preferring the platform hardware H.264 encoder (Media Foundation on
-/// Windows, VideoToolbox on macOS) and falling back to openh264 when it is unavailable or
-/// fails mid-stream.
-#[cfg(not(target_os = "linux"))]
+/// Screen encoder preferring the Media Foundation hardware H.264 encoder on Windows
+/// and falling back to openh264 when it is unavailable or fails mid-stream.
+#[cfg(target_os = "windows")]
 struct ScreenEncoder {
 	diagnostics: crate::diagnostics::EncoderRegistration,
 	software: Option<Encoder>,
@@ -505,7 +459,7 @@ struct ScreenEncoder {
 	bitrate: u32,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
 impl ScreenEncoder {
 	fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
 		let config = crate::video_encode::Config {
@@ -516,13 +470,6 @@ impl ScreenEncoder {
 			max_bytes: MAX_ENCODED_BYTES,
 			profile: crate::video_encode::Profile::Main,
 		};
-		#[cfg(target_os = "macos")]
-		let hardware = crate::video_encode::hardware::Encoder::new(
-			config,
-			crate::video_encode::SourceFormat::Bgra,
-		)
-		.ok();
-		#[cfg(target_os = "windows")]
 		let hardware = crate::video_encode::hardware::Encoder::new(config).ok();
 		let software = if hardware.is_none() {
 			Some(encoder(settings, bitrate)?)
@@ -576,9 +523,6 @@ impl ScreenEncoder {
 		let (width, height) = (self.settings.width as usize, self.settings.height as usize);
 		let mut software_force = force_keyframe;
 		if let Some(hardware) = self.hardware.as_mut() {
-			#[cfg(target_os = "macos")]
-			let encoded = hardware.encode(&frame.data, (width, height), force_keyframe);
-			#[cfg(target_os = "windows")]
 			let encoded = hardware.encode_with(width * height * 3 / 2, force_keyframe, |picture| {
 				convert::bgra_to_yuv420(frame, width, height, convert::Chroma::Interleaved, picture)
 			});
@@ -749,47 +693,6 @@ pub(super) fn preview_frame(frame: &RawFrame) -> Result<image::RgbaImage, &'stat
 	Ok(image)
 }
 
-#[cfg(any(test, target_os = "macos"))]
-fn fit_frame(frame: RawFrame, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
-	let (row_bytes, required) = validate_frame(&frame)?;
-
-	let mut packed = if frame.stride == row_bytes {
-		frame.data
-	} else {
-		let mut packed = Vec::with_capacity(row_bytes * frame.height as usize);
-		for row in frame.data[..required].chunks_exact(frame.stride) {
-			packed.extend_from_slice(&row[..row_bytes]);
-		}
-		packed
-	};
-	packed.truncate(row_bytes * frame.height as usize);
-	if frame.width == width && frame.height == height {
-		return Ok(packed);
-	}
-	let image = image::RgbaImage::from_raw(frame.width, frame.height, packed)
-		.ok_or("Invalid screen frame")?;
-	let scale = (f64::from(width) / f64::from(frame.width))
-		.min(f64::from(height) / f64::from(frame.height));
-	let (scaled_width, scaled_height) = (
-		(f64::from(frame.width) * scale).round().max(1.0) as u32,
-		(f64::from(frame.height) * scale).round().max(1.0) as u32,
-	);
-	let scaled = image::imageops::resize(
-		&image,
-		scaled_width,
-		scaled_height,
-		image::imageops::FilterType::Triangle,
-	);
-	let mut output = image::RgbaImage::new(width, height);
-	image::imageops::replace(
-		&mut output,
-		&scaled,
-		i64::from((width - scaled_width) / 2),
-		i64::from((height - scaled_height) / 2),
-	);
-	Ok(output.into_raw())
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -872,8 +775,8 @@ mod tests {
 			stride: 12,
 			data: vec![255; 24],
 		};
-		let pixels = fit_frame(frame, 1280, 720).unwrap();
-		assert_eq!(pixels.len(), 1280 * 720 * 4);
+		let mut i420 = vec![0; 1280 * 720 * 3 / 2];
+		convert::bgra_to_yuv420(&frame, 1280, 720, convert::Chroma::Planar, &mut i420).unwrap();
 
 		let settings = Settings {
 			source: SourceId::Display(1),
@@ -884,16 +787,34 @@ mod tests {
 			audio: false,
 		};
 		let mut encoder = encoder(settings, settings.bit_rate()).unwrap();
+		let (y, chroma) = i420.split_at(1280 * 720);
+		let (u, v) = chroma.split_at(1280 * 720 / 4);
+		let (encoded, keyframe) = encode_yuv(
+			&mut encoder,
+			&openh264::formats::YUVSlices::new((y, u, v), (1280, 720), (1280, 640, 640)),
+			true,
+		)
+		.unwrap();
+		assert!(keyframe);
+		assert!(!encoded.is_empty() && encoded.len() <= MAX_ENCODED_BYTES);
+		assert!(encoded.windows(5).any(|nal| nal == [0, 0, 0, 1, 0x65]));
+
 		let mut yuv = YUVBuffer::new(1280, 720);
-		let (encoded, keyframe) =
-			encode_pixels(&mut encoder, &mut yuv, &pixels, (1280, 720), true).unwrap();
+		let (encoded, keyframe) = encode_pixels(
+			&mut encoder,
+			&mut yuv,
+			&vec![255; 1280 * 720 * 4],
+			(1280, 720),
+			true,
+		)
+		.unwrap();
 		assert!(keyframe);
 		assert!(!encoded.is_empty() && encoded.len() <= MAX_ENCODED_BYTES);
 		assert!(encoded.windows(5).any(|nal| nal == [0, 0, 0, 1, 0x65]));
 
 		assert!(
-			fit_frame(
-				RawFrame {
+			convert::bgra_to_yuv420(
+				&RawFrame {
 					width: 2,
 					height: 2,
 					stride: 4,
@@ -901,6 +822,8 @@ mod tests {
 				},
 				1280,
 				720,
+				convert::Chroma::Planar,
+				&mut i420,
 			)
 			.is_err()
 		);

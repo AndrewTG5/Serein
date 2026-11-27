@@ -2,9 +2,27 @@
 xtask = "run -p xtask --"
 replay = "run --release -p replay-bench --"
 
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+ar = "x86_64-w64-mingw32-ar"
+rustflags = [
+	"-C", "link-arg=-static-libgcc",
+	"-C", "link-arg=-static-libstdc++",
+	"-C", "link-arg=-Wl,-Bstatic",
+	"-C", "link-arg=-lwinpthread",
+	"-C", "link-arg=-Wl,-Bdynamic",
+]
+
 [env]
 # The local store uses plain tables only; drop libsqlite3-sys' default full-text, R-tree,
 # dbstat, soundex and STAT4 extensions from the bundled SQLite.
 LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_STAT4 -USQLITE_SOUNDEX"
-# BoringSSL's ARM64 assembly cannot be assembled by MSBuild; see the toolchain file.
-CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc = { value = "packaging/windows/boringssl-arm64-msvc.cmake", relative = true }
+CC_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-gcc"
+CXX_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-g++"
+AR_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-ar"
+BORING_BSSL_RUST_CPPLIB_x86_64_pc_windows_gnu = "static=stdc++"
+CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_gnu = { value = "packaging/windows/x86_64-mingw32.cmake", relative = true }
+CXXSTDLIB_x86_64_pc_windows_gnu = "static=stdc++"
+WINDRES = "x86_64-w64-mingw32-windres"
+LIBCLANG_PATH = "/usr/lib"
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu = "--target=x86_64-pc-windows-gnu --sysroot=/usr/x86_64-w64-mingw32"

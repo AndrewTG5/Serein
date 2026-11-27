@@ -55,7 +55,6 @@ fn backend(api: GraphicsApi) -> Option<wgpu::Backend> {
 		GraphicsApi::Automatic => None,
 		GraphicsApi::Vulkan => Some(wgpu::Backend::Vulkan),
 		GraphicsApi::DirectX12 => Some(wgpu::Backend::Dx12),
-		GraphicsApi::Metal => Some(wgpu::Backend::Metal),
 		GraphicsApi::OpenGl => Some(wgpu::Backend::Gl),
 	}
 }

@@ -89,7 +89,6 @@ impl Desktop {
 			self.state.generation,
 			self.state.user.as_ref().map(|u| u.id),
 			self.account_presences.clone(),
-			self.api_proxy.subscribe(),
 			ctx.clone(),
 		));
 	}
@@ -102,7 +101,6 @@ impl Desktop {
 		self.captcha.close();
 		self.notification_runtime.clear(&self.window);
 		self.messaging.image_share_requested = None;
-		let extension_logout = self.extensions.logout(ctx);
 		self.role_icon.cancel();
 		self.role_icon_scope = None;
 		self.group_icon.cancel();
@@ -151,13 +149,7 @@ impl Desktop {
 				.accounts
 				.retain(|saved| Some(saved.id) != old_account);
 		}
-		if let Err(error) = extension_logout {
-			self.messaging.extensions.status = error;
-			self.cache_error = true;
-			self.cache_status = "Extension account data removal could not be queued";
-		}
 		self.app_settings.apply(&mut self.messaging);
-		self.messaging.share_game_activity = self.game_activity.enabled;
 		ctx.memory_mut(|m| *m = egui::Memory::default());
 		let _ = ui::emoji::install(ctx);
 		ui::design::apply(ctx);
@@ -216,7 +208,6 @@ impl Desktop {
 		if unsent
 			|| self.messaging.has_edit()
 			|| self.messaging.has_server_settings_changes()
-			|| self.messaging.extensions.theme_editor_dirty()
 			|| self.state.server_settings.pending
 			|| self.state.server_admin.pending
 			|| self.uploads.has_unsent()
@@ -359,14 +350,13 @@ impl Desktop {
 	/// an indeterminate bar and a way out to the welcome screen.
 	pub(super) fn restoring_screen(&mut self, ui: &mut egui::Ui, stage: &str) {
 		let p = ui::design::palette(ui);
-		let screen = self.extensions.start_screen();
 		egui::CentralPanel::default()
 			.frame(egui::Frame::NONE.fill(ui::design::window_palette(ui).canvas))
 			.show(ui, |ui| {
 				ui::design::window_drag(ui, ui.max_rect());
 				egui::Frame::NONE
 					.inner_margin(egui::Margin {
-						left: (16.0 + self.traffic_light_inset()) as i8,
+						left: 16,
 						right: if ui::design::WINDOW_CONTROLS_WIDTH > 0.0 {
 							0
 						} else {
@@ -402,17 +392,22 @@ impl Desktop {
 				let time = ui.input(|i| i.time) as f32;
 				ui.ctx().request_repaint();
 				ui.vertical_centered(|ui| {
-					ui.add_space(
-						(ui.available_height() * 0.5 - 140.0 - self.start_screen.lift()).max(12.0),
+					ui.add_space((ui.available_height() * 0.5 - 140.0).max(12.0));
+					app_mark(ui, 48.0);
+					ui.add_space(16.0);
+					ui.label(
+						ui::design::semibold(
+							ui,
+							ui::i18n::translate("main-restoring-screen-welcome-back"),
+							22.0,
+						)
+						.color(p.text_strong),
 					);
-					// A granted plugin's screen replaces the mark and copy with its own images
-					// and text; the bar and the way out below always stay.
-					self.start_screen.header(
-						ui,
-						screen,
-						|ui| app_mark(ui, 48.0),
-						&ui::i18n::translate("main-restoring-screen-welcome-back"),
-						&format!("{stage}…"),
+					ui.add_space(4.0);
+					ui.label(
+						egui::RichText::new(format!("{stage}…"))
+							.size(13.0)
+							.color(p.muted),
 					);
 					ui.add_space(24.0);
 					// Indeterminate track: progress is unknown, so a sweeping segment.
@@ -459,17 +454,8 @@ impl Desktop {
 							}
 						},
 					);
-					// Sizes plugin images so the button keeps clear padding below it.
-					self.start_screen.end(ui);
 				});
 			});
-	}
-	pub(super) fn traffic_light_inset(&self) -> f32 {
-		if self.messaging.hide_title_bar {
-			0.0
-		} else {
-			ui::design::TRAFFIC_LIGHT_INSET
-		}
 	}
 	pub(super) fn sign_in_screen(&mut self, ui: &mut egui::Ui) {
 		let p = ui::design::palette(ui);
@@ -484,7 +470,7 @@ impl Desktop {
 						// Drag first: later widgets win hit testing, so the header buttons stay clickable.
 						ui::design::window_drag(ui, ui.max_rect());
 						ui.horizontal_centered(|ui| {
-							ui.add_space(16.0 + self.traffic_light_inset());
+							ui.add_space(16.0);
 							app_mark(ui, 20.0);
 							ui.add_space(8.0);
 							ui.label(
@@ -507,16 +493,11 @@ impl Desktop {
 										ui.add_space(24.0);
 									}
 									ui.add_space(8.0);
-									let updates = &self.messaging.updates;
-									let (hint, update) = if updates.ready {
-										("updates-shows-update-banner-restart-to-update", true)
-									} else if updates.available {
-										("updates-shows-update-banner-update-available", true)
-									} else {
-										("native-login-settings", false)
-									};
-									if settings_button(ui, &ui::i18n::translate(hint), update)
-										.clicked()
+									if settings_button(
+										ui,
+										&ui::i18n::translate("native-login-settings"),
+									)
+									.clicked()
 									{
 										self.messaging.open_sign_in_settings();
 									}
@@ -1168,8 +1149,8 @@ impl Desktop {
 	}
 }
 
-/// The header's one control: a quiet gear that opens settings, with a dot while an update waits.
-fn settings_button(ui: &mut egui::Ui, hint: &str, update: bool) -> egui::Response {
+/// The header's one control: a quiet gear that opens settings.
+fn settings_button(ui: &mut egui::Ui, hint: &str) -> egui::Response {
 	let p = ui::design::palette(ui);
 	let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::click());
 	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), hint));
@@ -1184,12 +1165,6 @@ fn settings_button(ui: &mut egui::Ui, hint: &str, update: bool) -> egui::Respons
 		egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(18.0)),
 		if hot { p.text_strong } else { p.muted },
 	);
-	if update {
-		let dot = rect.right_top() + egui::vec2(-7.0, 7.0);
-		ui.painter()
-			.circle_filled(dot, 5.5, ui::design::window_palette(ui).canvas);
-		ui.painter().circle_filled(dot, 3.5, p.link);
-	}
 	response.on_hover_text(hint)
 }
 

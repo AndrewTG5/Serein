@@ -70,7 +70,7 @@ impl Default for ScreenUi {
 			quality_for: None,
 			fps: 30,
 			cursor: true,
-			audio: cfg!(target_os = "macos"),
+			audio: false,
 		}
 	}
 }
@@ -89,32 +89,22 @@ impl ScreenUi {
 		self.quality_for = None;
 		self.sources.clear();
 		if state.demo {
-			self.sources = if cfg!(target_os = "macos") {
-				vec![Source {
-					id: SourceId::SystemPicker,
-					name: "Choose with the macOS system picker".into(),
-					width: 0,
-					height: 0,
-					refresh_hz: 0,
-				}]
-			} else {
-				vec![
-					Source {
-						id: SourceId::Display(1),
-						name: "Display 1 · Synthetic preview".into(),
-						width: 2560,
-						height: 1440,
-						refresh_hz: 165,
-					},
-					Source {
-						id: SourceId::Window(2),
-						name: "Project notes · Synthetic window".into(),
-						width: 1280,
-						height: 720,
-						refresh_hz: 60,
-					},
-				]
-			};
+			self.sources = vec![
+				Source {
+					id: SourceId::Display(1),
+					name: "Display 1 · Synthetic preview".into(),
+					width: 2560,
+					height: 1440,
+					refresh_hz: 165,
+				},
+				Source {
+					id: SourceId::Window(2),
+					name: "Project notes · Synthetic window".into(),
+					width: 1280,
+					height: 720,
+					refresh_hz: 60,
+				},
+			];
 			self.selected = self.sources.first().map(|source| source.id);
 			self.status = "Offline preview · no screen is captured".into();
 		} else {
@@ -241,8 +231,7 @@ impl ScreenUi {
 			&& let Some(settings) = self.settings()
 		{
 			self.started = self.selected_source().map(|source| LiveShare {
-				title: (!matches!(source.id, SourceId::SystemPicker | SourceId::Portal))
-					.then(|| source.name.clone()),
+				title: (source.id != SourceId::Portal).then(|| source.name.clone()),
 				height: settings.height,
 				fps: settings.fps,
 			});
@@ -345,9 +334,7 @@ impl ScreenUi {
 			crate::design::switch(
 				ui,
 				"screen-body-share-system-audio",
-				Some(if cfg!(target_os = "macos") {
-					"screen-body-send-what-your-mac-plays-along-with-the-screen-serein"
-				} else if cfg!(target_os = "windows") {
+				Some(if cfg!(target_os = "windows") {
 					"screen-body-share-the-shared-apps-sound-or-other-apps-for-a-screen"
 				} else {
 					"screen-body-share-sound-from-other-apps-even-when-sharing-one-window"
@@ -428,7 +415,7 @@ impl ScreenUi {
 					egui::StrokeKind::Inside,
 				);
 			}
-			let display = matches!(source.id, SourceId::Display(_) | SourceId::X11Desktop);
+			let display = matches!(source.id, SourceId::Display(_));
 			crate::icons::paint(
 				ui.painter(),
 				if display {
@@ -448,11 +435,7 @@ impl ScreenUi {
 			);
 			let text_left = rect.left() + 46.0;
 			let text_width = (rect.right() - 36.0 - text_left).max(40.0);
-			let source_name = if source.id == SourceId::SystemPicker {
-				crate::i18n::translate("screen-macos-system-picker")
-			} else {
-				source.name.clone()
-			};
+			let source_name = source.name.clone();
 			let name = ui.painter().layout(
 				source_name.clone(),
 				egui::FontId::new(14.0, crate::design::medium_family(ui.ctx())),
@@ -461,13 +444,9 @@ impl ScreenUi {
 			);
 			let kind = ui.painter().layout_no_wrap(
 				match source.id {
-					SourceId::Display(_) | SourceId::X11Desktop => "Screen".to_owned(),
+					SourceId::Display(_) => "Screen".to_owned(),
 					SourceId::Window(_) => "Window".to_owned(),
-					SourceId::SystemPicker => {
-						crate::i18n::translate("screen-macos-system-picker-kind")
-					}
-					#[allow(unreachable_patterns)] // Portal may be absent outside Linux.
-					_ => "System permission dialog".to_owned(),
+					SourceId::Portal => "System permission dialog".to_owned(),
 				},
 				egui::FontId::proportional(11.0),
 				colors.muted,

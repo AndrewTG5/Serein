@@ -83,7 +83,7 @@ impl Loader {
 		let mut cooldown = self.cooldown.unwrap_or_else(tokio::time::Instant::now);
 		runtime.spawn(async move {
 			let result = async {
-				let client = discord_api::rpc::client()?;
+				let client = discord_api::detectable::client()?;
 				let bytes = discord_api::detectable::download_list(&client, &mut cooldown).await?;
 				tokio::task::spawn_blocking(move || {
 					discord_api::detectable::decode_mentions(&bytes)
@@ -117,7 +117,6 @@ mod tests {
 		loader.sync(&mut state, &runtime, &ctx, true);
 		assert!(state.game_mentions.status == Status::Ready);
 		assert_eq!(state.game_mentions.games().len(), 10);
-		assert!(state.local_game_activity.is_none());
 		assert!(loader.pending.is_none());
 		let revision = state.game_mentions.revision;
 		loader.sync(&mut state, &runtime, &ctx, true);

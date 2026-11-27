@@ -16,7 +16,6 @@ const MAX_BYTES: usize = 64 * 1024;
 const LOGIN_PAGE: &str = "https://discord.com/login";
 /// A ticket or encrypted token longer than this is not one Discord issued.
 const MAX_TICKET: usize = 4096;
-const ROUTE_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginError {
@@ -38,8 +37,6 @@ pub enum LoginError {
 	/// Seconds Discord asked to wait.
 	RateLimited(u32),
 	Network,
-	/// The configured proxy route was not ready in time.
-	NoRoute,
 	Rejected(u16),
 	Protocol,
 }
@@ -78,7 +75,6 @@ impl fmt::Display for LoginError {
 				);
 			}
 			Self::Network => "Could not reach Discord. Check your connection and try again.",
-			Self::NoRoute => "Serein's network route is not ready. Try again in a moment.",
 			Self::Rejected(status) => {
 				return write!(f, "Discord answered sign-in with HTTP {status}.");
 			}
@@ -175,7 +171,6 @@ struct Answer {
 
 pub struct LoginApi {
 	client: Client,
-	proxy: Mutex<ProxyState>,
 	/// Discord's pre-login fingerprint, asked for once per sign-in screen. `Some(None)` after
 	/// an attempt that got none, so a failure is not asked for again on every request.
 	fingerprint: Mutex<Option<Option<HeaderValue>>>,
@@ -183,16 +178,9 @@ pub struct LoginApi {
 	base: String,
 }
 impl LoginApi {
-	/// None waits for extension configuration, as authenticated REST does.
-	pub fn new(
-		receiver: tokio::sync::watch::Receiver<Option<proxy::ApiProxy>>,
-	) -> Result<Self, Failure> {
+	pub fn new() -> Result<Self, Failure> {
 		Ok(Self {
-			client: api_client(&proxy::ApiProxy::Direct)?,
-			proxy: Mutex::new(ProxyState {
-				receiver,
-				cached: None,
-			}),
+			client: api_client()?,
 			fingerprint: Mutex::new(None),
 			#[cfg(test)]
 			base: API_ORIGIN.into(),
@@ -204,28 +192,17 @@ impl LoginApi {
 		#[cfg(test)]
 		return self.base.as_str();
 	}
-	async fn client(&self) -> Result<Client, LoginError> {
-		// A proxy extension that never reports a route must not leave the form waiting.
-		let route = async { self.proxy.lock().await.client(&self.client).await };
-		tokio::time::timeout(ROUTE_WAIT, route)
-			.await
-			.map_err(|_| LoginError::NoRoute)?
-			.map_err(|_| LoginError::NoRoute)
-	}
 	/// What the login page asks before its first submit (observed in the desktop client on
 	/// 2026-11-19): the experiments, whose answer carries the fingerprint later requests send,
 	/// then the location metadata. The fingerprint is issued by Discord and never made up;
 	/// sign-in proceeds without it. The page asks for no installation ID.
-	async fn prepare(&self, client: &Client) -> Option<HeaderValue> {
+	async fn prepare(&self) -> Option<HeaderValue> {
 		let mut slot = self.fingerprint.lock().await;
 		if let Some(known) = &*slot {
 			return known.clone();
 		}
 		// The page itself loads first, and names the web build these requests report.
-		let route = self.proxy.lock().await.receiver.borrow().clone();
-		if let Some(route) = route {
-			crate::read_build_number(&route).await;
-		}
+		crate::read_build_number().await;
 		#[derive(serde::Deserialize)]
 		struct Experiments {
 			fingerprint: String,
@@ -233,7 +210,7 @@ impl LoginApi {
 		let fetch = async {
 			let request = self
 				.request(
-					client,
+					&self.client,
 					Method::GET,
 					"/experiments?with_guild_experiments=true",
 					None,
@@ -261,7 +238,7 @@ impl LoginApi {
 		// Read and dropped: the page uses it for its consent notices, which Serein has none of.
 		let metadata = async {
 			let request = self.request(
-				client,
+				&self.client,
 				Method::GET,
 				"/auth/location-metadata",
 				fingerprint.as_ref(),
@@ -276,9 +253,7 @@ impl LoginApi {
 	/// Makes the login page's opening requests now, as the page does when it loads, so the
 	/// first submit or QR exchange does not wait on them.
 	pub async fn open_page(&self) {
-		if let Ok(client) = self.client().await {
-			self.prepare(&client).await;
-		}
+		self.prepare().await;
 	}
 	fn request(
 		&self,
@@ -313,11 +288,10 @@ impl LoginApi {
 		if solved.is_some_and(Solved::expired) {
 			return Err(LoginError::CaptchaRejected);
 		}
-		let client = self.client().await?;
-		let fingerprint = self.prepare(&client).await;
+		let fingerprint = self.prepare().await;
 		let body = Zeroizing::new(serde_json::to_vec(body).map_err(|_| LoginError::Protocol)?);
 		let mut request = self
-			.request(&client, Method::POST, path, fingerprint.as_ref())
+			.request(&self.client, Method::POST, path, fingerprint.as_ref())
 			.header(CONTENT_TYPE, "application/json")
 			// The transport's copy is wiped with the request, not just freed.
 			.body(bytes::Bytes::from_owner(body));

@@ -38,29 +38,14 @@ mod recovery_demo;
 pub use recovery_demo::check as debug_resume_send_check;
 pub mod design;
 mod embeds;
-mod extension_account_actions;
-mod extension_actions;
-mod extension_admin_actions;
-mod extension_app;
-mod extension_server_actions;
-mod extensions_ui;
-mod interface_tweaks;
-mod interface_ui;
-mod new_message;
-pub mod proxy_auth;
-mod rich_presence;
-mod start_screen;
-mod theme_editor;
-pub use start_screen::{DecodedStartScreen, StartScreenView};
-mod thread_create;
-pub use extensions_ui::{ExtensionContext, ExtensionEntry, ExtensionRequest, ExtensionUi};
-pub use interface_ui::PluginInterface;
 pub mod emoji;
 mod emoji_details;
 mod emoji_picker;
 mod emoticons;
 pub mod fonts;
 pub mod i18n;
+mod new_message;
+mod thread_create;
 #[cfg(all(debug_assertions, feature = "demo"))]
 pub fn debug_channel_creation(state: client_core::State) {
 	channel_menu::debug_creation(state);
@@ -107,7 +92,6 @@ mod polls;
 mod profile_edit;
 mod reactions;
 mod reading;
-mod registered_games;
 pub mod screen;
 pub mod scroll;
 mod search;
@@ -283,14 +267,13 @@ struct ProfileImage {
 
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u32 = 10 * 60;
 
-#[derive(Default)]
 pub struct MessagingUi {
-	/// Interface tweaks switched on by enabled plugins.
-	interface_tweaks: std::sync::Arc<std::collections::BTreeSet<extensions::InterfaceTweak>>,
 	poll_creator: polls::Creator,
 	pub language: i18n::Language,
 	forwarding: forwarding::ForwardDialog,
 	pub convert_emoticons: bool,
+	/// Retain already-loaded deleted messages in session RAM and mark them in the timeline.
+	pub preserve_deleted_messages: bool,
 	/// Device preference: request a conversation's page while the pointer rests on it.
 	pub preload_on_hover: bool,
 	preload: preload::Preload,
@@ -299,7 +282,6 @@ pub struct MessagingUi {
 	interaction_components: components::Components,
 	pub verification: VerificationUi,
 	onboarding: onboarding::OnboardingUi,
-	pub extensions: ExtensionUi,
 	friends: friends::Friends,
 	account_menu: account_menu::AccountMenu,
 	pub own_presence: model::OwnPresence,
@@ -425,21 +407,6 @@ pub struct MessagingUi {
 	pub startup_busy: bool,
 	pub startup_status: &'static str,
 	pub startup_disable_requested: bool,
-	pub discord_activity_sharing: Option<bool>,
-	pub discord_activity_sharing_busy: bool,
-	pub discord_activity_sharing_retry: bool,
-	/// false checks the account setting; true explicitly enables it.
-	pub discord_activity_sharing_request: Option<bool>,
-	pub share_game_activity: bool,
-	pub own_game: Option<String>,
-	pub game_activity_status: &'static str,
-	/// Edited on the Registered Games page; the desktop app persists and applies the list.
-	pub registered_games: Vec<model::registered_games::RegisteredGame>,
-	/// The game the local process scan reports while activity sharing is on.
-	pub running_game: Option<model::registered_games::RunningGame>,
-	/// Set by "Add it!"; the desktop app answers in `running_processes`.
-	pub running_processes_request: bool,
-	pub running_processes: Option<Vec<String>>,
 	reading_sidebar_applied: Option<u16>,
 	reading_sidebar_constrained: bool,
 	reading_zoom_pending: bool,
@@ -558,10 +525,6 @@ pub struct MessagingUi {
 	stream_preview_watch: Option<(Id, Id)>,
 	/// Guild voice channel double-clicked in the channel list, joined after selection applies.
 	voice_join: Option<Id>,
-	/// The interface a granted plugin last asked to show in place of the main panes.
-	plugin_interface: Option<std::sync::Arc<interface_ui::PluginInterface>>,
-	/// The chat window channel the plugin interface last opened through selection.
-	interface_chat: Option<Id>,
 	pub voice_inputs: Vec<(String, String)>,
 	pub voice_outputs: Vec<(String, String)>,
 	pub voice_input: Option<String>,
@@ -583,10 +546,9 @@ pub struct MessagingUi {
 	pub voice_preview_requested: bool,
 	pub voice_preview_level: Option<f32>,
 	pub voice_preview_status: &'static str,
-	/// Device-local application shortcuts; the desktop host mirrors the global binding.
+	/// Device-local application shortcuts (active while focused).
 	pub keybinds: model::Keybinds,
 	keybind_capture: Option<crate::keybinds::CaptureTarget>,
-	pub global_keybind_status: &'static str,
 	/// Server folders the owner left open; restored from device preferences at startup.
 	pub expanded_folders: Vec<u64>,
 	pub voice_ptt_active: bool,
@@ -614,22 +576,8 @@ pub struct MessagingUi {
 	pub storage_status: &'static str,
 	/// Release channel and version shown in the title bar.
 	pub build: design::Build,
-	pub updates: updates::Updates,
-	pub updates_save_failed: bool,
-	/// The owner's diagnostic log level; the desktop host applies and persists it.
-	pub diagnostics_log: diagnostics::Level,
-	/// True when the log folder could not be written, so the page explains instead of promising.
-	pub diagnostics_log_failed: bool,
-	/// The file the log actually appends to, named under the level so a report can be found.
-	pub diagnostics_log_path: Option<String>,
-	/// True when the system refused to open the log folder; the host copied its path instead.
-	pub diagnostics_log_open_failed: bool,
-	/// Set by the page's save button; the host writes one report file and names it here.
-	pub diagnostics_save_requested: bool,
-	/// The report file the host last wrote, shown under the button so it can be attached.
-	pub diagnostics_saved_path: Option<String>,
-	/// Set by the page's button; the host opens the folder and clears it.
-	pub open_log_folder_requested: bool,
+	/// Feedback countdown after copying diagnostics on the sign-in screen or shortcut.
+	pub copied_diagnostics: Option<f64>,
 	/// Header pin button rect while the pins popout is open.
 	pins_anchor: Option<egui::Rect>,
 	editing: Option<(Id, Id, String)>,
@@ -656,6 +604,270 @@ pub struct MessagingUi {
 	pub transparency_blur: bool,
 	pub transparency: u8,
 	pub blur: u8,
+}
+
+impl Default for MessagingUi {
+	fn default() -> Self {
+		Self {
+			poll_creator: Default::default(),
+			language: Default::default(),
+			forwarding: Default::default(),
+			convert_emoticons: false,
+			preserve_deleted_messages: true,
+			preload_on_hover: false,
+			preload: Default::default(),
+			image_share_requested: None,
+			interaction_file_request: None,
+			interaction_components: Default::default(),
+			verification: Default::default(),
+			onboarding: Default::default(),
+			friends: Default::default(),
+			account_menu: Default::default(),
+			own_presence: Default::default(),
+			own_presence_expires: None,
+			own_presence_changed: false,
+			own_presence_status: "",
+			group_menu: Default::default(),
+			server_menu: Default::default(),
+			channel_menu: Default::default(),
+			channel_browser: Default::default(),
+			channel_preferences: Default::default(),
+			channel_preferences_changed: false,
+			channel_preferences_loaded: false,
+			channel_preferences_load_pending: false,
+			channel_preferences_reload: false,
+			channel_preferences_save_pending: false,
+			channel_preferences_status: "",
+			last_channels_seed: false,
+			last_channel_recorded: None,
+			join_server: Default::default(),
+			folder_ui: Default::default(),
+			rail_cache: Default::default(),
+			composer_layout: Default::default(),
+			channel_cache: Default::default(),
+			banner_rows: 0,
+			channel_list_view: None,
+			channel_move: None,
+			search: Default::default(),
+			settings: Default::default(),
+			server_settings: Default::default(),
+			server_icon_sequence: 0,
+			server_emoji_sequence: 0,
+			server_sticker_sequence: 0,
+			server_role_icon_sequence: 0,
+			switcher: Default::default(),
+			focus_switched_composer: false,
+			#[cfg(feature = "demo")]
+			preview_slash_commands: false,
+			switcher_frame: false,
+			archives: Default::default(),
+			archive_parent: None,
+			thread_create: Default::default(),
+			new_message: Default::default(),
+			forum: Default::default(),
+			scroll: Default::default(),
+			side_press: Default::default(),
+			timeline: Default::default(),
+			edit_modified: None,
+			edit_undo_cleared: false,
+			edit_widget_id: None,
+			edit_closed_channel: None,
+			avatars: Default::default(),
+			profile: Default::default(),
+			profile_image: None,
+			user_action: None,
+			menu_role_change: false,
+			pending_mention: None,
+			contact_editor: Default::default(),
+			moderation: Default::default(),
+			profile_link: None,
+			dm_profile_link: None,
+			profile_formatted: Default::default(),
+			reading_preferences: Default::default(),
+			hide_blocked_messages: false,
+			hide_ignored_messages: false,
+			show_hidden_channels: false,
+			message_requests_collapsed: false,
+			hide_nitro_emojis: false,
+			cosmetics: Default::default(),
+			image_cache: Default::default(),
+			time_format: Default::default(),
+			setup_pending: false,
+			setup_step: 0,
+			image_cache_usage: None,
+			clear_image_cache: None,
+			hide_title_bar: false,
+			hide_window_decorations: false,
+			custom_title_bar: false,
+			custom_font: Default::default(),
+			gpu_preference: Default::default(),
+			graphics_api: Default::default(),
+			startup_graphics_api: Default::default(),
+			available_graphics_apis: Vec::new(),
+			graphics_api_env_override: false,
+			steady_refresh_rate: false,
+			gsync_detected: false,
+			steady_refresh_prompted: false,
+			gpu_adapter: String::new(),
+			reading_status: "",
+			reading_save_requested: false,
+			minimize_to_tray: false,
+			tray_available: false,
+			tray_status: "",
+			startup_enabled: false,
+			startup_minimized: false,
+			startup_available: false,
+			startup_busy: false,
+			startup_status: "",
+			startup_disable_requested: false,
+			reading_sidebar_applied: None,
+			reading_sidebar_constrained: false,
+			reading_zoom_pending: false,
+			reading_zoom_draft: None,
+			friend_removal: None,
+			user_direct: None,
+			members_narrow_open: false,
+			member_extent: None,
+			guild: None,
+			navigation_channel: None,
+			logout_requested: false,
+			accounts: Vec::new(),
+			switch_account_requested: None,
+			add_account_requested: false,
+			forget_account_requested: None,
+			reconnect_requested: false,
+			draft_changes: Vec::new(),
+			draft_restore_pending: false,
+			reply_author: None,
+			attachment: None,
+			attachment_files: Vec::new(),
+			remove_attachment_index: None,
+			attachment_previews: Vec::new(),
+			attachment_textures: Vec::new(),
+			attachment_view_open: None,
+			attachment_keys: Vec::new(),
+			attachment_view_file: None,
+			attachment_view_image: None,
+			attachment_view_scope: None,
+			attachment_view_texture: None,
+			attach_requested: false,
+			host_attachment_requested: None,
+			attachment_paste_requested: None,
+			pasted_text: None,
+			paste_key_handled: false,
+			dm_profile: Default::default(),
+			menu_paste: None,
+			pasted_text_frame: None,
+			remove_attachment_requested: false,
+			cancel_upload_requested: false,
+			upload_busy: false,
+			attach_busy: false,
+			attachment_loading: 0,
+			external_upload: Default::default(),
+			toasts: Default::default(),
+			startup_warnings_toasted: Default::default(),
+			pending_upload: None,
+			clear_cache_requested: false,
+			voice_available: false,
+			voice_switch_ready: false,
+			voice_switch: None,
+			screen: Default::default(),
+			voice_camera_available: false,
+			voice_camera_status: "",
+			voice_cameras: Vec::new(),
+			voice_camera_device: None,
+			voice_camera_rate: Default::default(),
+			voice_refresh_cameras: false,
+			voice_camera_device_status: "",
+			voice_camera_devices_loading: false,
+			voice_camera_preview: None,
+			camera_test_requested: false,
+			camera_test_available: false,
+			camera_test_status: "",
+			camera_test_blocked: "",
+			camera_test_texture: None,
+			voice_remote_video: Vec::new(),
+			voice_stream_view: None,
+			voice_stream_status: "",
+			voice_stream_volume: None,
+			voice_stream_muted: false,
+			voice_focus: None,
+			voice_fullscreen: None,
+			voice_fullscreen_request: None,
+			voice_focus_participants: false,
+			voice_chrome_hidden: 0.0,
+			voice_chat_open: false,
+			watch_request: None,
+			ring_request: None,
+			voice_moderation: None,
+			stream_preview_open: None,
+			stream_preview_hover: None,
+			stream_preview_request: None,
+			stream_preview_watch: None,
+			voice_join: None,
+			voice_inputs: Vec::new(),
+			voice_outputs: Vec::new(),
+			voice_input: None,
+			voice_output: None,
+			voice_gain: Default::default(),
+			voice_user_volumes: None,
+			voice_user_muted: Vec::new(),
+			voice_refresh_devices: false,
+			voice_device_status: "",
+			voice_microphone_unavailable: false,
+			voice_suppression_fell_back: false,
+			voice_push_to_talk: false,
+			voice_muted: false,
+			voice_deafened: false,
+			voice_processing: Default::default(),
+			voice_preview_requested: false,
+			voice_preview_level: None,
+			voice_preview_status: "",
+			keybinds: Default::default(),
+			keybind_capture: None,
+			expanded_folders: Vec::new(),
+			voice_ptt_active: false,
+			voice_ptm_active: false,
+			voice_privacy_code: None,
+			voice_latency: Default::default(),
+			voice_speaking: Vec::new(),
+			notifications_enabled: false,
+			auto_idle: false,
+			idle_timeout_secs: 0,
+			idle_timeout_status: "",
+			auto_idle_active: false,
+			notification_options: Default::default(),
+			notification_preview: None,
+			notification_sound_status: "",
+			notification_test_available: false,
+			notification_test_requested: false,
+			notification_status: "",
+			storage_status: "",
+			build: Default::default(),
+			copied_diagnostics: None,
+			pins_anchor: None,
+			editing: None,
+			composer_edit: None,
+			edit_sent: None,
+			deleting: None,
+			ime_active: false,
+			refocus_composer: false,
+			ime_enter: None,
+			composer_claims_tab: false,
+			mention_menu: Default::default(),
+			timestamp_picker: Default::default(),
+			slash_commands: Default::default(),
+			slash_direct: None,
+			mention_lookup: Default::default(),
+			emoji_picker: Default::default(),
+			reaction_picker: Default::default(),
+			theme_variant_changed: None,
+			primary_color: None,
+			transparency_blur: false,
+			transparency: 0,
+			blur: 0,
+		}
+	}
 }
 
 /// Servers in rail order: ones not yet in folder settings first, then each folder's servers,
@@ -836,14 +1048,8 @@ impl MessagingUi {
 			})
 	}
 
-	/// Returns focused-window mute/deafen presses whose chord is not registered globally.
-	/// `registered_globally` answers per chord, so a focused custom chord still works while
-	/// only the built-in modifier chord is owned by the native registrar.
-	pub fn voice_toggle_pressed(
-		&self,
-		ctx: &egui::Context,
-		registered_globally: impl Fn(model::KeybindAction, &model::KeyChord) -> bool,
-	) -> u8 {
+	/// Returns focused-window mute/deafen presses.
+	pub fn voice_toggle_pressed(&self, ctx: &egui::Context) -> u8 {
 		if !ctx.input(|input| input.raw.focused) {
 			return 0;
 		}
@@ -854,8 +1060,7 @@ impl MessagingUi {
 				.keybinds
 				.chords(model::KeybindAction::ToggleMute)
 				.any(|chord| {
-					!registered_globally(model::KeybindAction::ToggleMute, chord)
-						&& (!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
+					(!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
 						&& crate::keybinds::pressed(input, chord)
 				}) {
 				toggles |= 1;
@@ -864,8 +1069,7 @@ impl MessagingUi {
 				.keybinds
 				.chords(model::KeybindAction::ToggleDeafen)
 				.any(|chord| {
-					!registered_globally(model::KeybindAction::ToggleDeafen, chord)
-						&& (!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
+					(!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
 						&& crate::keybinds::pressed(input, chord)
 				}) {
 				toggles |= 2;
@@ -1169,13 +1373,6 @@ impl MessagingUi {
 			};
 		}
 	}
-	/// A local Rich Presence client asked to show an invite. It is only prefilled here:
-	/// the user still confirms the lookup and the join.
-	pub fn open_rpc_invite(&mut self, generation: u64, code: String) {
-		if invites::input_code(&code).is_some() {
-			self.join_server.open_with(generation, code);
-		}
-	}
 	/// Fixture-only: open the join-server dialog at startup.
 	#[cfg(any(test, feature = "demo"))]
 	pub fn preview_join_server(&mut self, generation: u64) {
@@ -1431,11 +1628,6 @@ impl MessagingUi {
 			voice_fullscreen_request: self.voice_fullscreen_request.take(),
 			// The switcher roster belongs to the device, not to the account being cleared.
 			accounts: std::mem::take(&mut self.accounts),
-			updates: std::mem::take(&mut self.updates),
-			diagnostics_log: self.diagnostics_log,
-			diagnostics_log_path: self.diagnostics_log_path.take(),
-			diagnostics_log_failed: self.diagnostics_log_failed,
-			diagnostics_log_open_failed: self.diagnostics_log_open_failed,
 			minimize_to_tray: self.minimize_to_tray,
 			tray_available: self.tray_available,
 			tray_status: self.tray_status,
@@ -1609,11 +1801,7 @@ impl MessagingUi {
 		egui::Panel::top("title-bar")
 			.exact_size(design::TITLE_BAR_HEIGHT)
 			.show_separator_line(false)
-			.frame(egui::Frame::new().fill(design::section_surface(
-				ui,
-				design::window_palette(ui).base,
-				design::ImageSection::TopBar,
-			)))
+			.frame(egui::Frame::new().fill(design::window_palette(ui).base))
 			.show(ui, |ui| {
 				// Caption text belongs to the window drag region, not text selection.
 				ui.style_mut().interaction.selectable_labels = false;
@@ -1623,10 +1811,7 @@ impl MessagingUi {
 					.scope_builder(
 						egui::UiBuilder::new()
 							.max_rect(egui::Rect::from_min_max(
-								egui::pos2(
-									rect.left() + design::TRAFFIC_LIGHT_INSET + 8.0,
-									rect.top(),
-								),
+								egui::pos2(rect.left() + 8.0, rect.top()),
 								rect.right_bottom(),
 							))
 							.layout(egui::Layout::left_to_right(egui::Align::Center)),
@@ -1669,39 +1854,13 @@ impl MessagingUi {
 					12.0
 				};
 				// The right side lays out before the title so the title takes only the space
-				// left between both sides. The update badge measures its own galley; the build
-				// and offline pills keep conservative bounds wider than they ever draw, so a
-				// badge that would crowd the title is left out.
-				let update_badge = (self.updates.available || self.updates.ready).then(|| {
-					let (label, icon) = if self.updates.ready {
-						(
-							"updates-shows-update-banner-restart-to-update",
-							icons::Icon::Reload,
-						)
-					} else if self.updates.busy {
-						(
-							"updates-shows-update-banner-updating",
-							icons::Icon::Download,
-						)
-					} else {
-						(
-							"updates-shows-update-banner-update-available",
-							icons::Icon::Download,
-						)
-					};
-					let label = crate::i18n::translate(label);
-					let font = egui::FontId::new(12.0, design::medium_family(ui.ctx()));
-					let galley = ui.painter().layout_no_wrap(label, font, colors.accent);
-					(icon, galley)
-				});
-				let badge_room = update_badge.as_ref().map_or(
-					if self.build.channel != design::Channel::Stable {
-						BUILD_BADGE_ROOM
-					} else {
-						0.0
-					},
-					|(_, galley)| galley.size().x + 13.0 + 5.0 + 12.0,
-				);
+				// left between both sides. The build and offline pills keep conservative bounds
+				// wider than they ever draw, so a badge that would crowd the title is left out.
+				let badge_room = if self.build.channel != design::Channel::Stable {
+					BUILD_BADGE_ROOM
+				} else {
+					0.0
+				};
 				let right_start = ui
 					.scope_builder(
 						egui::UiBuilder::new()
@@ -1715,58 +1874,10 @@ impl MessagingUi {
 								design::window_controls(ui);
 							}
 							ui.spacing_mut().item_spacing.x = 10.0;
-							if ui.available_width() >= badge_room
-								&& let Some((icon, galley)) = &update_badge
-							{
-								let icon_size = 13.0;
-								let gap = 5.0;
-								let pad = egui::vec2(6.0, 2.0);
-								let size = egui::vec2(
-									galley.size().x + icon_size + gap + pad.x * 2.0,
-									galley.size().y.max(icon_size) + pad.y * 2.0,
-								);
-								let (rect, response) =
-									ui.allocate_exact_size(size, egui::Sense::click());
-								ui.painter().rect_filled(
-									rect,
-									255,
-									colors.accent.gamma_multiply(if response.hovered() {
-										0.24
-									} else {
-										0.16
-									}),
-								);
-								let icon_rect = egui::Rect::from_center_size(
-									egui::pos2(
-										rect.left() + pad.x + icon_size / 2.0,
-										rect.center().y,
-									),
-									egui::Vec2::splat(icon_size),
-								);
-								icons::paint(ui.painter(), *icon, icon_rect, colors.accent);
-								ui.painter().galley(
-									egui::pos2(
-										icon_rect.right() + gap,
-										rect.center().y - galley.size().y / 2.0,
-									),
-									galley.clone(),
-									colors.accent,
-								);
-								if response
-									.on_hover_text(crate::i18n::translate_if_key(
-										&self.updates.status,
-									))
-									.clicked()
-								{
-									self.open_update_settings();
-								}
-							} else if ui.available_width() >= badge_room {
+							if ui.available_width() >= badge_room {
 								design::build_badge(ui, self.build);
 							}
-							if state.demo
-								&& !self.updates.available
-								&& !self.updates.ready && ui.available_width() >= OFFLINE_BADGE_ROOM
-							{
+							if state.demo && ui.available_width() >= OFFLINE_BADGE_ROOM {
 								egui::Frame::new()
 									.stroke(egui::Stroke::new(1.0, colors.border))
 									.corner_radius(10)
@@ -2688,11 +2799,7 @@ impl MessagingUi {
 					if fade > 0.0 && seen.is_positive() {
 						// One mesh carries the image, its shade and the rounded corner of the
 						// surface the lists sit on, which a plain image would square off.
-						let radius = if design::has_window_background(ui) {
-							0.0
-						} else {
-							8.0f32.min(seen.height())
-						};
+						let radius = 8.0f32.min(seen.height());
 						const STEPS: usize = 8;
 						let mut outline = Vec::with_capacity(STEPS + 4);
 						for step in 0..=STEPS {
@@ -2746,11 +2853,7 @@ impl MessagingUi {
 		let (card_fill, card_edge) = design::account_card_surface(ui);
 		// A see-through card has no coat of its own; the presence ring cuts out the strip's.
 		let ring = if card_fill.a() == 0 {
-			design::section_surface(
-				ui,
-				design::window_palette(ui).base,
-				design::ImageSection::ServerList,
-			)
+			design::window_palette(ui).base
 		} else {
 			card_fill
 		};
@@ -2768,16 +2871,11 @@ impl MessagingUi {
 					);
 					ui.painter().rect_filled(line, 0, colors.border);
 				};
-				if self.shows_update_banner() {
-					self.update_banner(ui);
-					divider(ui);
-				}
 				if !state.demo
 					&& state.auth == client_core::auth::AuthState::Authenticated
 					&& !state.gateway_connected
 				{
-					let first = !self.shows_update_banner();
-					self.reconnecting_banner(ui, first);
+					self.reconnecting_banner(ui, true);
 					divider(ui);
 				}
 				if in_call {
@@ -2890,13 +2988,6 @@ impl MessagingUi {
 																	self.own_presence
 																		.custom_status
 																		.clone()
-																} else if let Some(game) = self
-																	.own_game
-																	.as_deref()
-																	.filter(|_| {
-																		self.share_game_activity
-																	}) {
-																	game.to_owned()
 																} else if state.demo {
 																	language.text("offline-preview")
 																} else if state.gateway_connected {
@@ -3030,13 +3121,7 @@ impl MessagingUi {
 			.frame(
 				egui::Frame::new()
 					// Like the composer, the header shares the conversation's single coat.
-					.fill(if design::has_section_background(ui) {
-						design::section_surface(
-							ui,
-							design::window_palette(ui).chat,
-							design::ImageSection::TopBar,
-						)
-					} else if outside_chat {
+					.fill(if outside_chat {
 						// Spanning the search pane or docked profile, the header sits outside the
 						// central panel, so it paints the chat coat that panel would otherwise provide.
 						design::window_palette(ui).chat
@@ -4255,9 +4340,6 @@ impl MessagingUi {
                             .inner
                             .on_hover_text(crate::i18n::translate("lib-ime-updates-text-choose-drop-or-paste-files-ctrl-cmd-option-v-up")))
                     };
-                    if !editing_here {
-                        self.extensions.composer_menu(ui, state);
-                    }
                     if let Some(attach) = attach {
                         egui::Popup::menu(&attach)
                             .id(attach.id.with(("composer-add", state.generation, channel)))
@@ -4960,11 +5042,7 @@ impl MessagingUi {
 			.exact_size(340.0)
 			.frame(
 				egui::Frame::new()
-					.fill(design::section_surface(
-						ui,
-						fill,
-						design::ImageSection::MessageList,
-					))
+					.fill(fill)
 					.inner_margin(egui::Margin::same(8)),
 			)
 			.show(ui, |ui| {
@@ -5187,37 +5265,9 @@ impl MessagingUi {
 		}
 	}
 
-	/// Whether an enabled plugin switched `tweak` on.
-	pub fn interface_tweak_on(&self, tweak: extensions::InterfaceTweak) -> bool {
-		self.interface_tweaks.contains(&tweak)
-	}
-	/// Replaces the interface tweaks that enabled plugins switched on.
-	pub fn set_interface_tweaks(
-		&mut self,
-		tweaks: std::collections::BTreeSet<extensions::InterfaceTweak>,
-	) {
-		if *self.interface_tweaks != tweaks {
-			self.interface_tweaks = std::sync::Arc::new(tweaks);
-		}
-	}
-	/// Replaces the interface a granted plugin asked to show in place of the main panes;
-	/// `None` restores the normal layout.
-	pub fn set_plugin_interface(&mut self, interface: Option<interface_ui::PluginInterface>) {
-		if interface.is_none() {
-			self.interface_chat = None;
-		}
-		self.plugin_interface = interface.map(std::sync::Arc::new);
-	}
-	/// The window size the plugin interface in place of the main panes asks for.
-	pub fn plugin_interface_size(&self) -> Option<extensions::InterfaceSize> {
-		self.plugin_interface
-			.as_ref()
-			.and_then(|interface| interface.tree.size)
-	}
 	/// Draws one frame of the signed-in client and returns the commands it produced for the
 	/// service layer.
 	pub fn show(&mut self, ui: &mut egui::Ui, state: &mut State) -> Vec<Command> {
-		interface_tweaks::publish(ui.ctx(), &self.interface_tweaks);
 		rtl::scope(
 			ui.ctx(),
 			state.generation,
@@ -5349,36 +5399,14 @@ impl MessagingUi {
 		});
 		let ctx = ui.ctx().clone();
 		user_menu::set_voice_available(&ctx, self.voice_available);
-		self.extensions.reset_theme_shortcut(&ctx);
-		self.extensions.context_menus(&ctx, state);
-		if self.extensions.has_result() {
-			self.settings.open = false;
-		}
-		if let Some(effect) = self.extensions.show_result(
-			&ctx,
-			state,
-			&mut self.draft_changes,
-			self.editing.is_some(),
-			&mut self.avatars,
-			(self.game_activity_status, self.share_game_activity),
-		) && let Err(error) = self.apply_extension_effect(&ctx, state, effect, &mut commands)
-		{
-			self.extensions.report_error(error);
-		}
 		self.keybinds_shortcut(&ctx);
-		self.theme_preview_navigation(ui);
 		let settings_open =
 			self.settings.open || self.server_settings.is_open() || self.channel_menu.is_open();
-		self.extensions.begin_theme_editor_frame();
 		if self.settings.open {
 			self.show_settings(&ctx, state, &mut commands);
-			if self.extensions.previewing_theme() {
-				self.settings.open = false;
-			}
 			ui.disable();
 		}
 		if self.server_settings.is_open() {
-			self.extensions.stop_theme_preview(&ctx);
 			if self.profile.open_user().is_some()
 				&& ctx
 					.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -5535,29 +5563,6 @@ impl MessagingUi {
 		if self.shows_title_bar() {
 			self.title_bar(ui, state, &mut commands, &title);
 		}
-		// A plugin's declarative interface stands in for the navigation, conversation and member
-		// panes; the dialogs above and the overlays after the panes still run.
-		if let Some(interface) = self.plugin_interface.clone() {
-			// The replaced panes have no conversation header or search pane, so an open
-			// search would leave an orphaned overlay and pending results behind.
-			self.search.close();
-			if state.search.is_some() {
-				commands.push(state.clear_search());
-			}
-			// Nor can they draw the channel menu: an open settings dialog would stay open
-			// invisibly and keep the settings-open gate shut, so it closes here.
-			self.channel_menu.close_dialog(state);
-			self.show_plugin_interface(ui, state, &mut commands, &interface);
-			// A plugin chat visit is remembered like one from the channel list.
-			self.sync_last_channels(state);
-			if let Some(command) = state.continue_mark_all_read() {
-				commands.push(command);
-			}
-			let mut commands = self.show_overlays(ui, state, ctx, commands, settings_open, None);
-			// No sidebar runs in this layout, so a Threads request raised this frame opens here.
-			self.take_archive_request(state, &mut commands);
-			return commands;
-		}
 		// Server rail and channel list share one resizable column so the account card can
 		// span both, like Discord's bottom-left user pill.
 		let rail = notifications::RAIL_WIDTH;
@@ -5567,7 +5572,7 @@ impl MessagingUi {
 		let layered = design::layered_sections(ui);
 		let navigation = egui::Panel::left("navigation")
 			.resizable(true)
-			.show_separator_line(!design::has_window_background(ui))
+			.show_separator_line(true)
 			.default_size(rail + f32::from(self.reading_preferences.sidebar_width).min(sidebar_max))
 			.size_range(rail + 190.0..=rail + sidebar_max)
 			.frame(
@@ -5584,20 +5589,8 @@ impl MessagingUi {
 					.show_separator_line(false)
 					.frame(
 						egui::Frame::new()
-							// Over a window image the card's strip continues the channel list;
-							// over desktop transparency it is the rail's material, like the title bar.
-							.fill(if design::has_window_background(ui) {
-								design::section_surface(
-									ui,
-									background.sidebar,
-									design::ImageSection::ChannelList,
-								)
-							} else if layered {
-								design::section_surface(
-									ui,
-									background.base,
-									design::ImageSection::ServerList,
-								)
+							.fill(if layered {
+								background.base
 							} else {
 								egui::Color32::TRANSPARENT
 							})
@@ -5612,38 +5605,29 @@ impl MessagingUi {
 				self.notification_rail(ui, state, &mut commands);
 				// The lists sit on their own rounded surface beside the rail, above the card.
 				let lists = ui.available_rect_before_wrap();
-				// A window image continues the lists into the card strip, so only it stays square.
-				let rounded = !design::has_window_background(ui);
 				ui.painter().rect_filled(
 					lists,
-					if rounded {
-						egui::CornerRadius {
-							nw: 8,
-							sw: 8,
-							..Default::default()
-						}
-					} else {
-						egui::CornerRadius::ZERO
+					egui::CornerRadius {
+						nw: 8,
+						sw: 8,
+						..Default::default()
 					},
-					design::section_surface(
-						ui,
-						background.sidebar,
-						design::ImageSection::ChannelList,
-					),
+					background.sidebar,
 				);
-				if rounded && layered {
+				if layered {
 					// No column coat sits under the corners, so the rail's material fills the
 					// notches and the curve still reads from the title bar into the account strip.
-					let notch = design::section_surface(
-						ui,
-						background.base,
-						design::ImageSection::ServerList,
-					);
 					for (corner, inward) in [
 						(lists.left_top(), egui::vec2(1.0, 1.0)),
 						(lists.left_bottom(), egui::vec2(1.0, -1.0)),
 					] {
-						design::paint_corner_notch(ui.painter(), corner, inward, 8.0, notch);
+						design::paint_corner_notch(
+							ui.painter(),
+							corner,
+							inward,
+							8.0,
+							background.base,
+						);
 					}
 				}
 				self.sidebar(ui, state, &title, &mut commands);
@@ -5735,7 +5719,6 @@ impl MessagingUi {
 			&mut commands,
 			self.attachment_view_open.is_none(),
 		);
-		self.search.extension_actions = self.extensions.message_actions();
 		let search_open =
 			self.search.results_visible(state) && state.selected.is_some() && !selected_voice;
 		let show_members = !selected_voice
@@ -5763,15 +5746,11 @@ impl MessagingUi {
 			};
 			egui::Panel::right("search-pane")
 				.resizable(false)
-				.show_separator_line(!design::has_window_background(ui))
+				.show_separator_line(true)
 				.exact_size(width)
 				.frame(
 					egui::Frame::new()
-						.fill(design::section_surface(
-							ui,
-							background.sidebar,
-							design::ImageSection::MemberList,
-						))
+						.fill(background.sidebar)
 						.inner_margin(egui::Margin::same(12)),
 				)
 				.show(ui, |ui| {
@@ -5824,15 +5803,11 @@ impl MessagingUi {
 			if wide_members {
 				egui::Panel::right("people-pane")
 					.resizable(false)
-					.show_separator_line(!design::has_window_background(ui))
+					.show_separator_line(true)
 					.exact_size(240.0)
 					.frame(
 						egui::Frame::new()
-							.fill(design::section_surface(
-								ui,
-								background.sidebar,
-								design::ImageSection::MemberList,
-							))
+							.fill(background.sidebar)
 							.inner_margin(egui::Margin {
 								left: 8,
 								right: 8,
@@ -5863,23 +5838,8 @@ impl MessagingUi {
 		}
 		self.reaction_picker.sync(state, state.selected);
 		egui::CentralPanel::default()
-			.frame(
-				egui::Frame::new()
-					.fill(if design::has_section_background(ui) {
-						egui::Color32::TRANSPARENT
-					} else {
-						background.chat
-					})
-					.inner_margin(0),
-			)
+			.frame(egui::Frame::new().fill(background.chat).inner_margin(0))
 			.show(ui, |ui| {
-				let message_surface =
-					design::section_surface(ui, background.chat, design::ImageSection::MessageList);
-				if design::has_section_background(ui)
-					&& (state.selected.is_none() || selected_voice || selected_forum)
-				{
-					ui.painter().rect_filled(ui.max_rect(), 0, message_surface);
-				}
 				let warnings = state.startup_warnings;
 				if !warnings.presence {
 					self.friends.presence_warning_dismissed = None;
@@ -5941,16 +5901,6 @@ impl MessagingUi {
 						&mut commands,
 					);
 				}
-				let message_fill = (design::has_section_background(ui)
-					&& state.selected.is_some()
-					&& !selected_voice
-					&& !selected_forum)
-					.then(|| {
-						(
-							ui.painter().add(egui::Shape::Noop),
-							ui.available_rect_before_wrap().top(),
-						)
-					});
 				// A docked DM profile already keeps the header above the call.
 				self.call_bar(
 					ui,
@@ -6042,7 +5992,7 @@ impl MessagingUi {
 					);
 					return;
 				}
-				self.conversation(ui, state, channel, &mut commands, message_fill);
+				self.conversation(ui, state, channel, &mut commands);
 			});
 		self.show_overlays(
 			ui,
@@ -6054,32 +6004,22 @@ impl MessagingUi {
 		)
 	}
 	/// A text conversation's composer, notices and timeline below whatever header the caller
-	/// drew, with the requests they raise. The usual layout and a plugin's chat window share it.
-	/// `message_fill` is the caller's reserved backdrop shape and its top edge.
+	/// drew, with the requests they raise.
 	fn conversation(
 		&mut self,
 		ui: &mut egui::Ui,
 		state: &mut State,
 		channel: Id,
 		commands: &mut Vec<Command>,
-		message_fill: Option<(egui::layers::ShapeIdx, f32)>,
 	) {
 		let ctx = ui.ctx().clone();
 		let colors = design::palette(ui);
-		let background = design::window_palette(ui);
-		let message_surface =
-			design::section_surface(ui, background.chat, design::ImageSection::MessageList);
 		egui::Panel::bottom("composer")
 			.show_separator_line(false)
 			.frame(
 				egui::Frame::new()
-					// The central panel already paints the chat surface; a second
-					// coat would band a darker strip under a see-through timeline.
-					.fill(if design::has_section_background(ui) {
-						design::section_surface(ui, background.chat, design::ImageSection::Composer)
-					} else {
-						egui::Color32::TRANSPARENT
-					})
+					// The central panel already paints the chat surface.
+					.fill(egui::Color32::TRANSPARENT)
 					// The bottom inset matches the account card's, so the input and the
 					// account pill sit on one line across the window.
 					.inner_margin(egui::Margin {
@@ -6095,20 +6035,6 @@ impl MessagingUi {
 				}
 				self.composer(ui, state, channel, &ctx, commands);
 			});
-		if let Some((shape, top)) = message_fill {
-			let remaining = ui.available_rect_before_wrap();
-			ui.painter().set(
-				shape,
-				egui::Shape::rect_filled(
-					egui::Rect::from_min_max(
-						egui::pos2(remaining.left(), top),
-						remaining.right_bottom(),
-					),
-					0.0,
-					message_surface,
-				),
-			);
-		}
 		let notices: Vec<String> = [
 			match state.freshness {
 				Freshness::Fresh | Freshness::Loading => None,
@@ -6142,7 +6068,6 @@ impl MessagingUi {
 				bottom: 0,
 			})
 			.show(ui, |ui| {
-				design::paint_chat_background(ui, ui.available_rect_before_wrap());
 				self.timeline.hide_media_links = self.reading_preferences.hide_media_links;
 				self.timeline.hide_blocked_messages = self.hide_blocked_messages;
 				self.timeline.hide_ignored_messages = self.hide_ignored_messages;
@@ -6152,7 +6077,6 @@ impl MessagingUi {
 					.double_click_reaction_enabled
 					.then_some(self.reading_preferences.double_click_emoji());
 				self.timeline.instant_scrolling = !self.reading_preferences.smooth_scrolling;
-				self.timeline.extension_actions = self.extensions.message_actions();
 				self.timeline.quick_reactions = Some(self.reaction_picker.quick_reactions(state));
 				let mut seen = std::collections::BTreeSet::new();
 				let author_lookup: Vec<_> = state
@@ -6195,10 +6119,6 @@ impl MessagingUi {
 				if let Some(command) = state.request_author_members(&self.timeline.visible_authors)
 				{
 					commands.push(command);
-				}
-				if let Some((action, text, target)) = self.timeline.extension_request.take() {
-					self.extensions
-						.invoke_message(action, text, target, state, ui.ctx());
 				}
 				if let Some((message, anchor, trigger)) = self.timeline.reaction_picker.take() {
 					self.emoji_picker.dismiss(state, commands);
@@ -6395,10 +6315,6 @@ impl MessagingUi {
 		}
 		if let Some(link) = self.search.opening.take() {
 			self.timeline.opening = Some(link);
-		}
-		if let Some((action, text, target)) = self.search.extension_request.take() {
-			self.extensions
-				.invoke_message(action, text, target, state, &ctx);
 		}
 		if let Some(channel) = self.search.channel_reference.take() {
 			self.timeline.channel_reference = Some(channel);
@@ -6842,18 +6758,13 @@ mod composer_tests {
 	#[test]
 	fn clearing_an_account_preserves_device_level_preferences() {
 		let mut ui = MessagingUi {
-			diagnostics_log: diagnostics::Level::Info,
-			diagnostics_log_path: Some("local-log".into()),
 			hide_blocked_messages: true,
 			hide_ignored_messages: true,
 			..Default::default()
 		};
 		ui.clear();
-		assert_eq!(ui.diagnostics_log, diagnostics::Level::Info);
-		assert_eq!(ui.diagnostics_log_path.as_deref(), Some("local-log"));
 		// Account filters are device preferences; clearing one account must not turn them off.
 		assert!(ui.hide_blocked_messages && ui.hide_ignored_messages);
-		assert!(!ui.open_log_folder_requested);
 	}
 
 	#[test]
@@ -7232,7 +7143,7 @@ mod composer_tests {
 	}
 
 	#[test]
-	fn a_registered_global_mute_chord_does_not_hide_a_focused_custom_chord() {
+	fn a_custom_mute_chord_works_while_focused() {
 		let mut view = MessagingUi::default();
 		view.keybinds.toggle_mute =
 			model::KeyChord::new("M", model::keybinds::PRIMARY | model::keybinds::SHIFT);
@@ -7240,12 +7151,11 @@ mod composer_tests {
 			action: model::KeybindAction::ToggleMute,
 			chord: model::KeyChord::new("Y", 0),
 		}];
-		let registered = view.keybinds.toggle_mute.clone();
 		let ctx = egui::Context::default();
-		let pressed = |key: egui::Key, modifiers: egui::Modifiers, expected: u8| {
+		let pressed = |focused: bool, key: egui::Key, modifiers: egui::Modifiers, expected: u8| {
 			ctx.run_ui(
 				egui::RawInput {
-					focused: true,
+					focused,
 					events: vec![egui::Event::Key {
 						key,
 						physical_key: None,
@@ -7256,20 +7166,21 @@ mod composer_tests {
 					..Default::default()
 				},
 				|ui| {
-					assert_eq!(
-						view.voice_toggle_pressed(ui.ctx(), |action, chord| {
-							action == model::KeybindAction::ToggleMute && chord == &registered
-						}),
-						expected
-					);
+					assert_eq!(view.voice_toggle_pressed(ui.ctx()), expected);
 				},
 			)
 			.drop_without_applying_deltas();
 		};
-		// The plain custom chord still works while only the built-in chord is global.
-		pressed(egui::Key::Y, egui::Modifiers::NONE, 1);
-		// The globally registered chord is left to the native handler.
+		pressed(true, egui::Key::Y, egui::Modifiers::NONE, 1);
+		pressed(false, egui::Key::Y, egui::Modifiers::NONE, 0);
 		pressed(
+			true,
+			egui::Key::M,
+			egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+			1,
+		);
+		pressed(
+			false,
 			egui::Key::M,
 			egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
 			0,

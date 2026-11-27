@@ -1,22 +1,6 @@
 //! Native destination selection; never interprets an attachment name as a path.
 use std::{path::PathBuf, sync::Arc};
 
-/// Explicit local extension import; selection grants no plugin capabilities.
-pub fn extension_source(
-	parent: Arc<winit::window::Window>,
-) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Import Serein extension")
-		.add_filter("Serein extensions", &["serein-extension", "json"])
-		.pick_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
-}
-
 pub fn icon_source(
 	parent: Arc<winit::window::Window>,
 	title: &'static str,
@@ -26,53 +10,6 @@ pub fn icon_source(
 		.set_title(title)
 		.add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
 		.pick_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
-}
-
-pub fn theme_background_source(
-	parent: Arc<winit::window::Window>,
-) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Choose theme background")
-		.add_filter("Static images", &["png", "jpg", "jpeg"])
-		.pick_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
-}
-
-pub fn theme_cover_source(
-	parent: Arc<winit::window::Window>,
-) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Choose theme card cover")
-		.add_filter("Static images", &["png", "jpg", "jpeg"])
-		.pick_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
-}
-
-pub fn theme_destination(
-	parent: Arc<winit::window::Window>,
-	filename: &str,
-) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Export Serein theme")
-		.set_file_name(safe_filename(filename))
-		.add_filter("Serein theme", &["serein-extension"])
-		.save_file();
 	async move {
 		let file = dialog.await?;
 		drop(parent);
@@ -172,20 +109,11 @@ pub fn text_destination(
 /// Native exclusive rename also works on volumes that do not support hard links.
 #[allow(unsafe_code)]
 pub fn publish_new(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
-	#[cfg(any(target_os = "macos", target_os = "linux"))]
+	#[cfg(target_os = "linux")]
 	{
 		use std::{ffi::CString, os::unix::ffi::OsStrExt};
 		let source = CString::new(source.as_os_str().as_bytes())?;
 		let destination = CString::new(destination.as_os_str().as_bytes())?;
-		#[cfg(target_os = "macos")]
-		unsafe extern "C" {
-			fn renamex_np(
-				from: *const std::ffi::c_char,
-				to: *const std::ffi::c_char,
-				flags: u32,
-			) -> i32;
-		}
-		#[cfg(target_os = "linux")]
 		unsafe extern "C" {
 			fn renameat2(
 				from_fd: i32,
@@ -196,9 +124,6 @@ pub fn publish_new(source: &std::path::Path, destination: &std::path::Path) -> s
 			) -> i32;
 		}
 		// SAFETY: both pointers are valid NUL-terminated paths for the call.
-		#[cfg(target_os = "macos")]
-		let result = unsafe { renamex_np(source.as_ptr(), destination.as_ptr(), 4) }; // RENAME_EXCL
-		#[cfg(target_os = "linux")]
 		let result = unsafe { renameat2(-100, source.as_ptr(), -100, destination.as_ptr(), 1) }; // AT_FDCWD, RENAME_NOREPLACE
 		if result == 0 {
 			Ok(())
@@ -230,7 +155,7 @@ pub fn publish_new(source: &std::path::Path, destination: &std::path::Path) -> s
 			Err(std::io::Error::last_os_error())
 		}
 	}
-	#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+	#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 	{
 		std::fs::hard_link(source, destination)
 	}

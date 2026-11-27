@@ -1,5 +1,5 @@
 //! A temporary ephemeral GTK4/WebKit6 window for human-operated verification.
-use super::{Challenge, PAGE, Proxy, Solution, page, parse_result, verification_storage_domains};
+use super::{Challenge, PAGE, Solution, page, parse_result, verification_storage_domains};
 use std::{
 	cell::{Cell, RefCell},
 	rc::Rc,
@@ -60,11 +60,9 @@ impl CaptchaView {
 		parent: Arc<winit::window::Window>,
 		challenge: &Challenge,
 		dark: bool,
-		proxy: Option<&Proxy>,
 		wake: impl Fn() + Send + Sync + 'static,
 	) -> Result<Self, &'static str> {
 		gtk4::init().map_err(|_| "Linux verification window unavailable.")?;
-		crate::ensure_webkit_locale()?;
 		crate::ensure_gtk_application_id();
 		let (capability, captcha_script, html) = page(challenge, dark)?;
 		let script = include_str!("captcha-linux-bridge.js")
@@ -91,13 +89,6 @@ impl CaptchaView {
 		session.set_persistent_credential_storage_enabled(false);
 		session.set_tls_errors_policy(webkit6::TLSErrorsPolicy::Fail);
 		session.connect_download_started(|_, download| download.cancel());
-		if let Some(proxy) = proxy {
-			let uri = format!("http://{}:{}", proxy.host, proxy.port);
-			session.set_proxy_settings(
-				webkit6::NetworkProxyMode::Custom,
-				Some(&webkit6::NetworkProxySettings::new(Some(&uri), &[])),
-			);
-		}
 		let settings = webkit6::Settings::new();
 		settings.set_enable_developer_extras(false);
 		settings.set_enable_write_console_messages_to_stdout(false);

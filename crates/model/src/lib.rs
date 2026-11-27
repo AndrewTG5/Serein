@@ -4,7 +4,6 @@ pub mod application_commands;
 mod image_sharing;
 pub mod polls;
 pub mod public_upload;
-pub mod registered_games;
 pub use image_sharing::ImageShare;
 pub mod archives;
 mod channel_preferences;

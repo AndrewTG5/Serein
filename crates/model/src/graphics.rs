@@ -72,26 +72,18 @@ pub enum GraphicsApi {
 	Vulkan,
 	#[serde(rename = "directx12")]
 	DirectX12,
-	Metal,
 	OpenGl,
 	#[default]
 	#[serde(other)]
 	Automatic,
 }
 impl GraphicsApi {
-	pub const ALL: [Self; 5] = [
-		Self::Automatic,
-		Self::Vulkan,
-		Self::DirectX12,
-		Self::Metal,
-		Self::OpenGl,
-	];
+	pub const ALL: [Self; 4] = [Self::Automatic, Self::Vulkan, Self::DirectX12, Self::OpenGl];
 	pub fn label(self) -> &'static str {
 		match self {
 			Self::Automatic => "Automatic",
 			Self::Vulkan => "Vulkan",
 			Self::DirectX12 => "DirectX 12",
-			Self::Metal => "Metal",
 			Self::OpenGl => "OpenGL",
 		}
 	}

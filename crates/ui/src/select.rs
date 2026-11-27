@@ -402,36 +402,6 @@ struct Pointer {
 	/// tell whether the active selection belongs to the item it was opened on.
 	selection_start: Option<egui::Pos2>,
 	selection_secondary: bool,
-	#[cfg(target_os = "macos")]
-	control_primary: bool,
-}
-
-/// Remember the button chosen on press: Control may be released before the mouse button.
-#[cfg(any(target_os = "macos", test))]
-fn normalize_control_click(input: &mut RawInput, control_primary: &mut bool) {
-	for event in &mut input.events {
-		if let Event::PointerButton {
-			button,
-			pressed,
-			modifiers,
-			..
-		} = event && *button == PointerButton::Primary
-		{
-			if *pressed {
-				*control_primary = modifiers.ctrl;
-			}
-			if *control_primary {
-				*button = PointerButton::Secondary;
-			}
-			if !*pressed {
-				*control_primary = false;
-			}
-		}
-	}
-	// Process a delivered release before abandoning an interrupted gesture.
-	if !input.focused {
-		*control_primary = false;
-	}
 }
 
 impl egui::Plugin for Pointer {
@@ -440,8 +410,6 @@ impl egui::Plugin for Pointer {
 	}
 
 	fn input_hook(&mut self, ctx: &egui::Context, input: &mut RawInput) {
-		#[cfg(target_os = "macos")]
-		normalize_control_click(input, &mut self.control_primary);
 		// A selection dragged out of the window keeps its last position, so the timeline keeps
 		// scrolling and the selection keeps following where the OS reports no outside position.
 		if input.focused && dragging(ctx) {
@@ -963,80 +931,6 @@ fn paint_artwork(ui: &egui::Ui, art: &Artwork) {
 mod tests {
 	use super::*;
 
-	#[test]
-	fn control_click_keeps_secondary_release_after_control_is_released() {
-		let mut held = false;
-		let button = |pressed, ctrl| Event::PointerButton {
-			pos: egui::pos2(10.0, 10.0),
-			button: PointerButton::Primary,
-			pressed,
-			modifiers: egui::Modifiers {
-				ctrl,
-				..Default::default()
-			},
-		};
-		for (pressed, ctrl, expected) in [
-			(true, true, PointerButton::Secondary),
-			(false, false, PointerButton::Secondary),
-			(true, false, PointerButton::Primary),
-			(false, true, PointerButton::Primary),
-		] {
-			let mut input = RawInput {
-				focused: true,
-				events: vec![button(pressed, ctrl)],
-				..Default::default()
-			};
-			normalize_control_click(&mut input, &mut held);
-			assert!(
-				matches!(input.events[0], Event::PointerButton { button, .. } if button == expected)
-			);
-		}
-		assert!(!held);
-	}
-
-	#[test]
-	fn control_click_release_matches_press_in_an_unfocused_frame() {
-		let event = |pressed| Event::PointerButton {
-			pos: egui::pos2(10.0, 10.0),
-			button: PointerButton::Primary,
-			pressed,
-			modifiers: egui::Modifiers {
-				ctrl: pressed,
-				..Default::default()
-			},
-		};
-		let mut held = false;
-		let mut press = RawInput {
-			focused: true,
-			events: vec![event(true)],
-			..Default::default()
-		};
-		normalize_control_click(&mut press, &mut held);
-		assert!(held);
-		let mut release = RawInput {
-			focused: false,
-			events: vec![event(false)],
-			..Default::default()
-		};
-		normalize_control_click(&mut release, &mut held);
-		assert!(matches!(
-			release.events[0],
-			Event::PointerButton {
-				button: PointerButton::Secondary,
-				pressed: false,
-				..
-			}
-		));
-		assert!(!held);
-		let mut focus_loss = RawInput {
-			focused: false,
-			..Default::default()
-		};
-		held = true;
-		normalize_control_click(&mut focus_loss, &mut held);
-		assert!(!held);
-	}
-
 	const WIDTH: f32 = 220.0;
 
 	fn input(events: Vec<Event>) -> RawInput {
@@ -1057,150 +951,6 @@ mod tests {
 				modifiers: Default::default(),
 			},
 		]
-	}
-
-	#[cfg(target_os = "macos")]
-	fn menu_copy(
-		ctx: &egui::Context,
-		render: &mut dyn FnMut(&mut egui::Ui),
-		from: Pos2,
-		prepare: impl FnOnce(),
-	) -> Option<String> {
-		fn label(shape: &egui::Shape) -> Option<Pos2> {
-			match shape {
-				egui::Shape::Text(text)
-					if text.galley.job.text
-						== crate::i18n::translate("select-on-end-pass-copy") =>
-				{
-					Some(text.pos + text.galley.size() / 2.0)
-				}
-				egui::Shape::Vec(shapes) => shapes.iter().find_map(label),
-				_ => None,
-			}
-		}
-		for pressed in [true, false] {
-			let output = ctx.run_ui(
-				input(vec![
-					Event::PointerMoved(from),
-					Event::PointerButton {
-						pos: from,
-						button: PointerButton::Primary,
-						pressed,
-						modifiers: egui::Modifiers {
-							ctrl: pressed,
-							..Default::default()
-						},
-					},
-				]),
-				&mut *render,
-			);
-			if pressed {
-				assert!(
-					has_selection(ctx),
-					"Control-click press cannot clear the selected range"
-				);
-			}
-			assert!(
-				!output
-					.platform_output
-					.commands
-					.iter()
-					.any(|command| matches!(command, egui::OutputCommand::CopyText(_))),
-				"opening a menu does not write the clipboard"
-			);
-			output.drop_without_applying_deltas();
-		}
-		assert!(
-			Popup::is_id_open(ctx, Id::unique("chat-selection-copy")),
-			"the release keeps the selection menu open"
-		);
-		prepare();
-		let mut copy_pos = None;
-		for _ in 0..3 {
-			let output = ctx.run_ui(input(Vec::new()), &mut *render);
-			copy_pos = output
-				.shapes
-				.iter()
-				.find_map(|shape| label(&shape.shape))
-				.or(copy_pos);
-			output.drop_without_applying_deltas();
-		}
-		let copy_pos = copy_pos.expect("the native Copy menu is actually painted");
-		let mut copied = None;
-		for pressed in [true, false] {
-			let output = ctx.run_ui(input(press(copy_pos, pressed)), &mut *render);
-			copied = copied.or_else(|| {
-				output
-					.platform_output
-					.commands
-					.iter()
-					.find_map(|command| match command {
-						egui::OutputCommand::CopyText(value) => Some(value.clone()),
-						_ => None,
-					})
-			});
-			output.drop_without_applying_deltas();
-		}
-		Popup::close_all(ctx);
-		copied
-	}
-
-	#[cfg(target_os = "macos")]
-	#[test]
-	fn native_selection_control_click_copies_after_releasing_control_first() {
-		let ctx = egui::Context::default();
-		install(&ctx);
-		let positions = std::cell::Cell::new((Pos2::ZERO, Pos2::ZERO));
-		let text = "ordinary Latin selection";
-		let mut render = |ui: &mut egui::Ui| {
-			let mut surface = Surface::new(ui, "native-menu-selection");
-			let (pos, galley, response) = egui::Label::new(text).selectable(false).layout_in_ui(ui);
-			positions.set((
-				pos + egui::vec2(0.1, galley.size().y / 2.0),
-				pos + egui::vec2(galley.size().x + 1.0, galley.size().y / 2.0),
-			));
-			surface.run(ui, &response, pos, galley, Vec::new());
-			surface.finish(ui);
-			show_menu(ui.ctx());
-		};
-		ctx.run_ui(input(Vec::new()), &mut render)
-			.drop_without_applying_deltas();
-		let (from, to) = positions.get();
-		for events in [
-			press(from, true),
-			vec![Event::PointerMoved(to)],
-			press(to, false),
-			vec![],
-		] {
-			ctx.run_ui(input(events), &mut render)
-				.drop_without_applying_deltas();
-		}
-		assert_eq!(menu_copy(&ctx, &mut render, from, || {}), Some(text.into()));
-		Popup::open_id(&ctx, Id::unique("chat-selection-copy"));
-		clear(&ctx);
-		assert!(
-			!Popup::is_any_open(&ctx),
-			"a conversation/account reset closes the old selection menu"
-		);
-		let output = ctx.run_ui(input(vec![Event::Copy]), &mut render);
-		assert!(!has_selection(&ctx) && !Popup::is_any_open(&ctx));
-		assert!(
-			!output
-				.platform_output
-				.commands
-				.iter()
-				.any(|command| matches!(command, egui::OutputCommand::CopyText(_))),
-			"the reset cannot emit retained native or mapped text"
-		);
-		output.drop_without_applying_deltas();
-		let unrelated = Id::unique("unrelated-popup");
-		Popup::open_id(&ctx, unrelated);
-		clear(&ctx);
-		assert!(
-			Popup::is_id_open(&ctx, unrelated),
-			"only selection popup memory is reset"
-		);
-		Popup::close_all(&ctx);
 	}
 
 	#[test]
@@ -1442,9 +1192,6 @@ mod tests {
 					"مرحبا".into()
 				})
 			);
-			#[cfg(target_os = "macos")]
-			assert_eq!(menu_copy(&ctx, &mut render, from, || {}), copied);
-
 			// The app's ordinary message menu owns a different popup ID and uses
 			// this same explicit Copy action after body rendering.
 			Popup::open_id(&ctx, Id::unique("message-context-copy"));
@@ -1597,42 +1344,6 @@ mod tests {
 				"Escape and edited source retire mapped selection rather than copy old text"
 			);
 			output.drop_without_applying_deltas();
-			#[cfg(target_os = "macos")]
-			{
-				for invalidation in 0..3 {
-					changed.set(false);
-					clipped.set(0);
-					source_pressure.set(false);
-					let mut restored = input(Vec::new());
-					restored.time = Some(20.0 + f64::from(invalidation) * 2.0);
-					ctx.run_ui(restored, &mut render)
-						.drop_without_applying_deltas();
-					for events in [
-						press(from, true),
-						vec![Event::PointerMoved(to)],
-						press(to, false),
-						vec![],
-						vec![Event::Copy],
-					] {
-						ctx.run_ui(input(events), &mut render)
-							.drop_without_applying_deltas();
-					}
-					assert!(
-						has_selection(&ctx),
-						"invalidation {invalidation} begins with an actual selected range"
-					);
-					assert_eq!(
-						menu_copy(&ctx, &mut render, from, || match invalidation {
-							0 => clipped.set(1),
-							1 => changed.set(true),
-							_ if across => source_pressure.set(true),
-							_ => clipped.set(1),
-						}),
-						None,
-						"menu Copy cannot reuse earlier text after clipping, editing, or retained-source overflow"
-					);
-				}
-			}
 		}
 	}
 }

@@ -69,18 +69,6 @@ impl ChannelMenu {
 		self.dialog.is_some()
 	}
 
-	/// Closes an open dialog the way its guild becoming inactive does: an open
-	/// integrations page hands the admin state back. A layout that replaces the channel
-	/// panes calls this, so a dialog it cannot draw does not stay open behind them.
-	pub fn close_dialog(&mut self, state: &mut State) {
-		let Some(dialog) = self.dialog.take() else {
-			return;
-		};
-		if dialog.integrations_opened {
-			state.close_server_admin();
-		}
-	}
-
 	/// Fixture-only: open the settings dialog for `channel`, as its context menu would.
 	#[cfg(any(test, feature = "demo"))]
 	pub fn preview_settings(&mut self, channel: Id, generation: u64) {
@@ -139,13 +127,6 @@ impl ChannelMenu {
 				&& !state.channel_action_pending()
 				&& state.can_view(channel.id);
 			let mut intent = None;
-			crate::extensions_ui::context_menu_items(
-				ui,
-				extensions::MenuTarget::Channel {
-					channel_id: channel.id.to_string(),
-					guild_id: Some(guild.to_string()),
-				},
-			);
 			if row(
 				ui,
 				"channel-menu-context-mark-as-read",
@@ -349,12 +330,6 @@ impl ChannelMenu {
 		.show(|ui| {
 			ui.set_width(232.0);
 			ui.spacing_mut().button_padding = egui::vec2(12.0, 8.0);
-			crate::extensions_ui::context_menu_items(
-				ui,
-				extensions::MenuTarget::Server {
-					guild_id: guild.to_string(),
-				},
-			);
 			if toggle_row(
 				ui,
 				"channel-menu-sidebar-context-hide-muted-channels",

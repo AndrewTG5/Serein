@@ -45,29 +45,7 @@ fn session_locked() -> bool {
 	}
 }
 
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-fn session_locked() -> bool {
-	use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
-	use std::ptr::NonNull;
-	#[link(name = "CoreGraphics", kind = "framework")]
-	unsafe extern "C" {
-		fn CGSessionCopyCurrentDictionary() -> Option<NonNull<CFDictionary<CFString, CFType>>>;
-	}
-	// SAFETY: the "Copy" function returns a +1 retained dictionary or null; CFRetained takes
-	// ownership and releases it.
-	let Some(session) = (unsafe { CGSessionCopyCurrentDictionary() })
-		.map(|session| unsafe { CFRetained::from_raw(session) })
-	else {
-		return false;
-	};
-	session
-		.get(&CFString::from_static_str("CGSSessionScreenIsLocked"))
-		.and_then(|locked| locked.downcast_ref::<CFBoolean>().map(CFBoolean::value))
-		.unwrap_or(false)
-}
-
-/// logind's `LockedHint` covers GNOME, KDE and most lockers; the ScreenSaver service is the
+/// logind's `LockedHint` covers KDE and most lockers; the ScreenSaver service is the
 /// fallback where logind or the hint is unavailable.
 #[cfg(target_os = "linux")]
 fn session_locked() -> bool {
@@ -104,7 +82,7 @@ fn session_locked() -> bool {
 		.unwrap_or(false)
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn session_locked() -> bool {
 	false
 }
@@ -134,29 +112,9 @@ fn input_idle() -> Option<Duration> {
 	)))
 }
 
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-fn input_idle() -> Option<Duration> {
-	#[link(name = "CoreGraphics", kind = "framework")]
-	unsafe extern "C" {
-		fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
-	}
-	// SAFETY: pure query taking two integers; state 0 is the combined session, !0 any input.
-	let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(0, !0) };
-	// Rejects negative, NaN and infinite values.
-	Duration::try_from_secs_f64(seconds).ok()
-}
-
 #[cfg(target_os = "linux")]
 fn input_idle() -> Option<Duration> {
-	session_bus_idle(
-		"org.gnome.Mutter.IdleMonitor",
-		"/org/gnome/Mutter/IdleMonitor/Core",
-		"org.gnome.Mutter.IdleMonitor",
-		"GetIdletime",
-	)
-	.or_else(wayland::idle)
-	.or_else(|| {
+	wayland::idle().or_else(|| {
 		session_bus_idle(
 			"org.freedesktop.ScreenSaver",
 			"/org/freedesktop/ScreenSaver",
@@ -164,7 +122,6 @@ fn input_idle() -> Option<Duration> {
 			"GetSessionIdleTime",
 		)
 	})
-	.or_else(x11_idle)
 }
 
 /// ext-idle-notify-v1 for compositors without a D-Bus idle service (KDE Wayland, wlroots, COSMIC).
@@ -325,42 +282,7 @@ fn session_bus_idle(
 	Some(Duration::from_millis(millis))
 }
 
-#[cfg(target_os = "linux")]
-#[allow(unsafe_code)]
-// `c_ulong` is u64 here but u32 on 32-bit Linux, where the conversion is needed.
-#[allow(clippy::useless_conversion)]
-fn x11_idle() -> Option<Duration> {
-	use x11_dl::{xlib, xss};
-	// XWayland only sees X clients, so it would report native Wayland input as idle.
-	if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-		return None;
-	}
-	std::env::var_os("DISPLAY")?;
-	let xlib = xlib::Xlib::open().ok()?;
-	let xss = xss::Xss::open().ok()?;
-	// SAFETY: the display is opened and closed here; the info block is checked for null and
-	// freed with XFree before returning. Libraries stay loaded for the whole block.
-	unsafe {
-		let display = (xlib.XOpenDisplay)(std::ptr::null());
-		if display.is_null() {
-			return None;
-		}
-		let info = (xss.XScreenSaverAllocInfo)();
-		let idle = if info.is_null() {
-			None
-		} else {
-			let root = (xlib.XDefaultRootWindow)(display);
-			let ok = (xss.XScreenSaverQueryInfo)(display, root, info) != 0;
-			let idle = ok.then(|| (*info).idle);
-			(xlib.XFree)(info.cast());
-			idle
-		};
-		(xlib.XCloseDisplay)(display);
-		idle.map(|millis| Duration::from_millis(u64::from(millis)))
-	}
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn input_idle() -> Option<Duration> {
 	None
 }

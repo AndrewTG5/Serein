@@ -1,30 +1,20 @@
 //! A temporary, human-operated verification widget. Never receives the account token.
 use client_core::captcha::{Challenge, Solution};
-#[cfg(not(target_os = "linux"))]
-use std::sync::Arc;
-
 #[cfg(target_os = "windows")]
-use std::borrow::Cow;
-#[cfg(not(target_os = "linux"))]
 use std::{
-	sync::mpsc::{self, Receiver},
+	borrow::Cow,
+	sync::{
+		Arc,
+		mpsc::{self, Receiver},
+	},
 	time::{Duration, Instant},
 };
 #[cfg(target_os = "windows")]
-use wry::WebViewBuilderExtWindows;
-#[cfg(not(target_os = "linux"))]
-use wry::{WebView, WebViewBuilder};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
-/// The verification page's address. The page is local (a base URL on macOS and Linux, an
+/// The verification page's address. The page is local (a base URL on Linux, an
 /// intercepted request on Windows): no Discord document is fetched and no token is present.
 pub(crate) const PAGE: &str = "https://discord.com/channels/@me";
-
-/// An HTTP CONNECT proxy shared with REST, so the webview takes the client's network route.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Proxy {
-	pub host: String,
-	pub port: u16,
-}
 
 #[cfg(target_os = "linux")]
 #[path = "captcha_linux.rs"]
@@ -32,36 +22,27 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::CaptchaView;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
 pub struct CaptchaView {
 	view: WebView,
 	results: Receiver<Result<Solution, &'static str>>,
 	opened: Instant,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
 impl CaptchaView {
 	pub fn open(
 		parent: Arc<winit::window::Window>,
 		challenge: &Challenge,
 		dark: bool,
-		proxy: Option<&Proxy>,
 		wake: impl Fn() + Send + Sync + 'static,
 	) -> Result<Self, &'static str> {
-		Self::build(
-			parent,
-			challenge,
-			dark,
-			proxy,
-			wake,
-			include_str!("captcha.js"),
-		)
+		Self::build(parent, challenge, dark, wake, include_str!("captcha.js"))
 	}
 	fn build(
 		parent: Arc<winit::window::Window>,
 		challenge: &Challenge,
 		dark: bool,
-		proxy: Option<&Proxy>,
 		wake: impl Fn() + Send + Sync + 'static,
 		script: &str,
 	) -> Result<Self, &'static str> {
@@ -94,7 +75,6 @@ impl CaptchaView {
 				}
 			});
 		// WebView2 serves the `discord` protocol as https://discord.com/…, only inside this view.
-		#[cfg(target_os = "windows")]
 		let builder = builder
 			.with_https_scheme(true)
 			.with_custom_protocol("discord".into(), move |_, request| {
@@ -106,22 +86,9 @@ impl CaptchaView {
 					.body(Cow::Owned(if valid {html.as_bytes().to_vec()} else {Vec::new()})).expect("static response headers")
 			})
 			.with_url("discord://com/channels/@me");
-		// wry's macOS proxy needs a macOS 14 symbol, so macOS keeps the OS route.
-		#[cfg(target_os = "macos")]
-		let _ = proxy;
-		#[cfg(target_os = "windows")]
-		let builder = match proxy {
-			Some(proxy) => builder.with_proxy_config(wry::ProxyConfig::Http(wry::ProxyEndpoint {
-				host: proxy.host.clone(),
-				port: proxy.port.to_string(),
-			})),
-			None => builder,
-		};
 		let view = builder
 			.build_as_child(parent.as_ref())
 			.map_err(|_| "The native verification window could not open.")?;
-		#[cfg(target_os = "macos")]
-		load_page(&view, &html)?;
 		Ok(Self {
 			view,
 			results,
@@ -146,22 +113,6 @@ impl CaptchaView {
 	pub fn expired(&self) -> bool {
 		self.opened.elapsed() >= Duration::from_secs(300)
 	}
-}
-
-/// WKWebView keeps a base URL for a string document; wry's own `with_html` passes none.
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-fn load_page(view: &WebView, html: &str) -> Result<(), &'static str> {
-	use objc2_foundation::{NSString, NSURL};
-	use wry::WebViewExtMacOS;
-	let base = NSURL::URLWithString(&NSString::from_str(PAGE))
-		.ok_or("The native verification window could not open.")?;
-	// SAFETY: runs on the main thread that built the view, with retained Foundation objects.
-	unsafe {
-		view.webview()
-			.loadHTMLString_baseURL(&NSString::from_str(html), Some(&base));
-	}
-	Ok(())
 }
 
 fn config(challenge: &Challenge, dark: bool, capability: &str) -> serde_json::Value {

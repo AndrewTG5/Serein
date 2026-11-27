@@ -33,8 +33,6 @@ pub struct Connection {
 	pub gateway_report: GatewayReportSlot,
 	/// One fixed-size candidate failure, independent of the account event queue.
 	pub confirmation_failure: watch::Receiver<Option<ConfirmationFailure>>,
-	pub share_activity: watch::Sender<bool>,
-	pub custom_rich_presence: watch::Sender<Option<extensions::CustomRichPresence>>,
 	pub own_presence: watch::Sender<model::OwnPresence>,
 	/// Idle-after timeout while Go idle when away applies (`None`: off or in a call); a poller
 	/// turns system inactivity into gateway afk.
@@ -53,15 +51,6 @@ pub struct Connection {
 	/// The status chosen for this connection, once Discord or the local fallback is known.
 	pub account_presence: watch::Receiver<Option<model::OwnPresence>>,
 	pub presence_error: watch::Receiver<Option<&'static str>>,
-	pub game_activity: watch::Receiver<crate::game_activity::Detection>,
-	pub registered_games: watch::Sender<Vec<model::registered_games::RegisteredGame>>,
-	pub running_game: watch::Receiver<Option<model::registered_games::RunningGame>>,
-	pub spotify_activity: watch::Receiver<Option<discord_protocol::spotify::Activity>>,
-	/// A local Rich Presence client asked the client to show an invite: counter and code.
-	pub rpc_invite: watch::Receiver<Option<(u64, String)>>,
-	pub activity_observation: watch::Receiver<discord_gateway::ActivityObservation>,
-	pub activity_sharing: watch::Receiver<Result<Option<bool>, Failure>>,
-	pub activity_sharing_request: mpsc::Sender<bool>,
 	typing_channel: Arc<AtomicU64>,
 	reconnect: Arc<tokio::sync::Notify>,
 	send_recovery_pending: std::cell::Cell<bool>,
@@ -248,7 +237,6 @@ impl Connection {
 		generation: u64,
 		expected_user: Option<model::Id>,
 		cached_presence: BTreeMap<model::Id, model::OwnPresence>,
-		api_proxy: watch::Receiver<Option<discord_api::proxy::ApiProxy>>,
 		ctx: egui::Context,
 	) -> Self {
 		let (commands, mut receive) = mpsc::channel(COMMAND_SLOTS);
@@ -262,8 +250,6 @@ impl Connection {
 		let gateway_report = GatewayReportSlot::default();
 		let report_slot = gateway_report.clone();
 		let (confirmation_report, confirmation_failure) = watch::channel(None);
-		let (share_activity, share_receive) = watch::channel(false);
-		let (custom_rich_presence, custom_receive) = watch::channel(None);
 		let (own_presence, presence_receive) = watch::channel(model::OwnPresence::default());
 		let (auto_idle, auto_idle_receive) = watch::channel(None);
 		let (idle_timeout_send, idle_timeout) = watch::channel(None);
@@ -275,16 +261,6 @@ impl Connection {
 		let (account_presence_send, account_presence) = watch::channel(None);
 		let (presence_error_send, presence_error) = watch::channel(None);
 		let presence_send = own_presence.clone();
-		let (game_report, game_activity) = watch::channel(Ok(None));
-		let (registered_games, registered_receive) = watch::channel(Vec::new());
-		let (running_send, running_game) = watch::channel(None);
-		let (spotify_send, spotify_activity) = watch::channel(None);
-		let spotify_receive = spotify_activity.clone();
-		let (invite_send, rpc_invite) = watch::channel(None);
-		let (activity_observed, activity_observation) =
-			watch::channel(discord_gateway::ActivityObservation::Unconfirmed);
-		let (sharing_report, activity_sharing) = watch::channel(Ok(None));
-		let (activity_sharing_request, sharing_requests) = mpsc::channel(1);
 		let wake = ctx.clone();
 		let typing_channel = Arc::new(AtomicU64::new(0));
 		let active_typing = typing_channel.clone();
@@ -309,8 +285,8 @@ impl Connection {
             let result=async {
                 // As the desktop client loads its page before anything else, so the identity
                 // names the current web build from the first request on.
-                discord_api::ensure_build_number(&api_proxy).await;
-                let api=DiscordApi::with_proxy(secret.clone(), api_proxy)?.reporting_expiry(api_expiry);
+                discord_api::ensure_build_number().await;
+                let api=DiscordApi::new(secret.clone())?.reporting_expiry(api_expiry);
                 // The Gateway identify below carries the installation ID once Discord has issued one.
                 api.ensure_installation().await;
                 // Like the web client (unofficial), nothing asks REST who this is or where the
@@ -386,21 +362,7 @@ impl Connection {
                 let emit=Arc::new(emit);
                 let (member_send,member_receive)=watch::channel(None);
                 let (voice_send,voice_receive)=mpsc::channel(8);
-				let (activity_send,activity_receive)=watch::channel(None);
 				let (member_query_send, member_query_receive) = watch::channel([None, None]);
-				let (sharing_api, sharing_identity, sharing_enabled, sharing_finished, sharing_wake) = (api.clone(), identity.clone(), share_receive.clone(), finished.clone(), wake.clone());
-                let _sharing_task=AbortTask(tokio::spawn(async move {
-                    if identified(sharing_identity).await.is_none() { return; }
-                    run_activity_sharing(sharing_api, sharing_enabled, sharing_requests, sharing_report, sharing_finished, sharing_wake).await;
-                }));
-				let _activity_task=AbortTask(tokio::spawn({let (identity,wake,api)=(identity.clone(),wake.clone(),api.clone());async move {
-					let Some(user)=identified(identity).await else {return;};
-					crate::game_activity::run((share_receive,custom_receive,crate::game_activity::Registered{games:registered_receive,current:running_send}),activity_send,game_report,invite_send,wake,user,api).await
-				}}));
-				let _spotify_task=AbortTask(tokio::spawn({let (identity,wake,api,presence)=(identity.clone(),wake.clone(),api.clone(),presence_receive.clone());async move {
-					let Some(user)=identified(identity).await else {return;};
-					crate::spotify::run(api,user.id,presence,spotify_send,wake).await
-				}}));
 				let _idle_task=AbortTask(tokio::spawn(run_auto_idle(auto_idle_receive,afk,wake.clone(),platform::idle::system_idle)));
                 let (recipient_scope,mut recipient_scope_changed)=watch::channel(0u64);
                 let recipient_call=Arc::new(Mutex::new(RecipientCalls::default()));
@@ -411,12 +373,8 @@ impl Connection {
                 let gateway_takeover=takeover_send.clone();
                 let gateway_api=api.clone();let gateway_emit=emit.clone();let terminal_send=finished.clone();
                 let gateway_wake=wake.clone();
-                let activity_wake=wake.clone();
                 let mut gateway_task=AbortTask(tokio::spawn(async move {
-                    let error=discord_gateway::run_with_activity_recovery(secret,discord_gateway::GATEWAY_URL.to_owned(),member_receive,voice_receive,gateway_reconnect,(activity_receive,presence_receive,member_query_receive,spotify_receive,afk_receive),move |observation| {
-                        if activity_observed.send_if_modified(|current| { if *current == observation { false } else { *current = observation; true } }) { activity_wake.request_repaint(); }
-                        Ok(())
-                    },move |report| record_gateway_report(&report_slot, report),|event|{
+                    let error=discord_gateway::run_with_activity_recovery(secret,discord_gateway::GATEWAY_URL.to_owned(),member_receive,voice_receive,gateway_reconnect,(presence_receive,member_query_receive,afk_receive),move |report| record_gateway_report(&report_slot, report),|event|{
                         if let Event::Interaction(client_core::interactions::Event::Session(session)) = event { return gateway_api.interaction_session(Some(session)); }
                         if matches!(&event,Event::Disconnected|Event::Resync) { gateway_api.interaction_session(None)?; }
                         if let Some((ready_user,_,channels))=event.ready_navigation() {
@@ -943,7 +901,6 @@ impl Connection {
 			ready,
 			gateway_report,
 			confirmation_failure,
-			share_activity,
 			own_presence,
 			auto_idle,
 			idle_timeout,
@@ -954,15 +911,6 @@ impl Connection {
 			presence_edits,
 			account_presence,
 			presence_error,
-			game_activity,
-			registered_games,
-			running_game,
-			custom_rich_presence,
-			spotify_activity,
-			rpc_invite,
-			activity_observation,
-			activity_sharing,
-			activity_sharing_request,
 			typing_channel,
 			reconnect,
 			send_recovery_pending: std::cell::Cell::new(false),
@@ -1186,72 +1134,6 @@ async fn run_presence_sync(sync: PresenceSync) {
 		let cleared = note.send_replace(None).is_some();
 		if modified || adopted || cleared {
 			wake.request_repaint();
-		}
-	}
-}
-
-async fn run_activity_sharing(
-	api: Arc<DiscordApi>,
-	mut enabled: watch::Receiver<bool>,
-	mut requests: mpsc::Receiver<bool>,
-	report: watch::Sender<Result<Option<bool>, Failure>>,
-	finished: watch::Sender<Option<Failure>>,
-	wake: egui::Context,
-) {
-	let mut refresh = true;
-	let mut request = None;
-	loop {
-		refresh |= enabled.has_changed().unwrap_or(true);
-		let current = *enabled.borrow_and_update();
-		if refresh {
-			refresh = false;
-			// An action queued before disabling sharing must not enable it on a later cycle.
-			let _ = requests.try_recv();
-			request = current.then_some(false);
-			let _ = report.send_replace(Ok(None));
-			wake.request_repaint();
-		}
-		if let Some(enable) = request.take() {
-			let _ = report.send_replace(Ok(None));
-			wake.request_repaint();
-			let operation = async {
-				if enable {
-					api.set_activity_sharing(true).await
-				} else {
-					api.activity_sharing().await
-				}
-			};
-			let result = tokio::select! {
-				biased;
-				changed = enabled.changed() => {
-					if changed.is_err() { return; }
-					refresh = true;
-					continue;
-				}
-				result = operation => result,
-			};
-			let _ = report.send_replace(result.map(Some));
-			wake.request_repaint();
-			if let Err(failure) = result
-				&& failure.ends_session()
-			{
-				api.stop_with(failure);
-				publish_terminal(&finished, api.stop_reason().unwrap_or(failure));
-				wake.request_repaint();
-				return;
-			}
-		}
-		tokio::select! {
-			biased;
-			changed = enabled.changed() => {
-				if changed.is_err() { return; }
-				refresh = true;
-			},
-			next = requests.recv() => match next {
-				Some(next) if *enabled.borrow() => request = Some(next),
-				Some(_) => {},
-				None => return,
-			}
 		}
 	}
 }
@@ -2807,50 +2689,6 @@ mod tests {
 			Err(())
 		);
 	}
-	#[tokio::test]
-	async fn activity_privacy_waits_for_opt_in_and_propagates_expired_session() {
-		let api = Arc::new(
-			DiscordApi::new(Arc::new(
-				SessionSecret::from_owner_input("SYNTHETIC_ACTIVITY_PRIVACY_TOKEN".into()).unwrap(),
-			))
-			.unwrap(),
-		);
-		// Stop before the worker starts: this test can never send an HTTP request.
-		api.stop();
-		let (enabled, receive_enabled) = watch::channel(false);
-		let (requests, receive_requests) = mpsc::channel(1);
-		let (send_report, mut report) = watch::channel(Ok(None));
-		let (finished, mut terminal) = watch::channel(None);
-		let worker = tokio::spawn(run_activity_sharing(
-			api,
-			receive_enabled,
-			receive_requests,
-			send_report,
-			finished,
-			egui::Context::default(),
-		));
-		report.changed().await.unwrap();
-		assert_eq!(*report.borrow_and_update(), Ok(None));
-		for request in [false, true] {
-			requests.send(request).await.unwrap();
-			drop(requests.reserve().await.unwrap());
-		}
-		assert!(
-			tokio::time::timeout(Duration::from_millis(25), report.changed())
-				.await
-				.is_err()
-		);
-		assert_eq!(*terminal.borrow(), None);
-		enabled.send(true).unwrap();
-		tokio::time::timeout(Duration::from_secs(1), terminal.changed())
-			.await
-			.unwrap()
-			.unwrap();
-		assert_eq!(*terminal.borrow(), Some(Failure::Expired));
-		worker.await.unwrap();
-		assert_eq!(*report.borrow(), Err(Failure::Expired));
-	}
-
 	fn queued_channel(id: u64) -> client_core::Envelope {
 		client_core::Envelope {
 			generation: 1,

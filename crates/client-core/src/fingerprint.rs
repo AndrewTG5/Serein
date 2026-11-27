@@ -11,7 +11,7 @@
 
 /// Chrome version advertised on Windows, where verification runs in Chromium WebView2.
 const CHROME_MAJOR: &str = "149";
-/// Safari version advertised on macOS and Linux, where verification runs in WebKit.
+/// Safari version advertised on Linux, where verification runs in WebKit.
 const SAFARI_VERSION: &str = "26.4";
 /// The web build reported until this launch reads the current one from Discord's `/app` page.
 /// Observed there and in a recorded desktop 0.0.423 session on 2026-11-20; it rose by about
@@ -42,18 +42,13 @@ pub fn adopt_build_number(page: &str) -> bool {
 	}
 	number.is_some()
 }
-/// The macOS updater's metadata version in the same recording. Discord's update manifests
-/// do not expose it, and no Windows or Linux value was observed, so only macOS sends one.
-const MACOS_NATIVE_BUILD_NUMBER: u64 = 98_981;
 mod locale;
 mod os;
 pub use locale::{accept_language, discord_locale, system_locale, timezone};
 /// Stable host versions from Discord's platform update manifests on 2026-11-19.
-/// Keep the platform mapping explicit: a macOS host version is not a Linux/Windows one.
 fn desktop_version() -> &'static str {
 	match std::env::consts::OS {
 		"windows" => "1.0.9269",
-		"macos" => "0.0.423",
 		_ => "1.0.170",
 	}
 }
@@ -66,7 +61,6 @@ const WEBKIT: bool = !cfg!(windows);
 /// Discord's spelling of the host operating system.
 pub fn os_name() -> &'static str {
 	match std::env::consts::OS {
-		"macos" => "Mac OS X",
 		"windows" => "Windows",
 		_ => "Linux",
 	}
@@ -75,7 +69,6 @@ pub fn os_name() -> &'static str {
 /// Platform token used inside the user agent string.
 fn platform_token() -> &'static str {
 	match std::env::consts::OS {
-		"macos" => "Macintosh; Intel Mac OS X 10_15_7",
 		"windows" => "Windows NT 10.0; Win64; x64",
 		_ => "X11; Linux x86_64",
 	}
@@ -123,7 +116,6 @@ pub use transport::{discord_request, emulation, websocket};
 /// Chromium client hints paired with the desktop transport baseline.
 pub fn client_hints() -> Option<[(&'static str, String); 3]> {
 	let platform = match std::env::consts::OS {
-		"macos" => "macOS",
 		"windows" => "Windows",
 		_ => "Linux",
 	};
@@ -302,9 +294,6 @@ fn fields() -> Vec<(&'static str, String)> {
 		fields.push(("os_build_revision", json(revision)));
 	}
 	fields.push(("client_build_number", client_build_number().to_string()));
-	if cfg!(target_os = "macos") {
-		fields.push(("native_build_number", MACOS_NATIVE_BUILD_NUMBER.to_string()));
-	}
 	fields.push(("client_event_source", "null".into()));
 	fields.push(("launch_signature", json(launch_signature())));
 	fields

@@ -17,41 +17,6 @@ fn main() {
 	view.language = ui::i18n::Language::English;
 	view.reading_preferences.show_members = false;
 	view.preview_account_menu(state.generation);
-	let started_at = std::time::SystemTime::now()
-		.duration_since(std::time::UNIX_EPOCH)
-		.unwrap()
-		.as_millis() as u64
-		- 130_000;
-	for details in [Some("First song"), Some("Next song"), None] {
-		state.set_local_game_activity(details.map(|details| model::RichActivity {
-			kind: 0,
-			name: "Synthetic game".into(),
-			details: Some(details.into()),
-			state: Some("Solo".into()),
-			image: Some(model::ActivityImage::Asset {
-				application: model::Id(1),
-				asset: model::Id(2),
-			}),
-			small_image: Some(model::ActivityImage::Application(model::Id(1))),
-			ends_at: None,
-			started_at: Some(started_at),
-		}));
-		let painted = render(&ctx, &mut view, &mut state);
-		assert!(
-			painted.contains("Set a custom status"),
-			"account preview is open"
-		);
-		assert_eq!(painted.contains("Synthetic game"), details.is_some());
-		assert_eq!(painted.contains("Playing"), details.is_some());
-		if let Some(details) = details {
-			assert!(painted.contains(details) && painted.contains("Solo"));
-			assert!(
-				painted.lines().any(|line| line.starts_with("2:")),
-				"elapsed timer"
-			);
-		}
-		assert!(view.take_avatar_requests().is_empty(), "offline artwork");
-	}
 	// Render a synthetic connected account without a host/transport or open profile menu.
 	let mut view = ui::MessagingUi::default();
 	state.demo = false;
@@ -74,23 +39,15 @@ fn main() {
 				"{painted}"
 			);
 		}
-		for custom in [true, false] {
-			view.own_presence.custom_status = if custom {
-				"search".into()
-			} else {
-				String::new()
-			};
-			view.own_game = (!custom).then(|| "search".into());
-			view.share_game_activity = true;
-			let painted = render(&ctx, &mut view, &mut state);
-			assert!(
-				painted.lines().any(|line| line == "search"),
-				"literal user content: {painted}"
-			);
-		}
-		view.own_game = None;
+		view.own_presence.custom_status = "search".into();
+		let painted = render(&ctx, &mut view, &mut state);
+		assert!(
+			painted.lines().any(|line| line == "search"),
+			"literal user content: {painted}"
+		);
+		view.own_presence.custom_status.clear();
 	}
-	println!("Account presence labels and literal status/game text pass (synthetic debug check).");
+	println!("Account presence labels and literal custom status pass (synthetic debug check).");
 }
 
 fn render(

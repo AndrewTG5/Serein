@@ -8,7 +8,6 @@ mod channel_actions;
 mod collectibles;
 pub mod detectable;
 pub mod device;
-pub mod external_assets;
 mod forum;
 mod gif_favorites;
 mod group_actions;
@@ -22,10 +21,6 @@ mod profile_edit;
 mod restrictions;
 #[cfg(debug_assertions)]
 pub use profile_edit::debug_profile_board_request_check;
-pub mod proxy;
-#[cfg(test)]
-mod proxy_tests;
-pub mod rpc;
 mod server_actions;
 mod server_admin;
 mod server_audit_log;
@@ -33,7 +28,6 @@ mod server_integrations;
 mod server_invites;
 mod server_roles;
 mod server_settings;
-pub mod spotify;
 pub mod upload;
 mod user_actions;
 use client_core::{
@@ -111,7 +105,6 @@ pub struct DiscordApi {
 	interaction_session: std::sync::Mutex<Option<zeroize::Zeroizing<String>>>,
 	ack_token: Mutex<zeroize::Zeroizing<Option<String>>>,
 	client: Client,
-	proxy: Mutex<ProxyState>,
 	upload_client: tokio::sync::OnceCell<Client>,
 	/// At most one attachment send waits on a user-solved challenge.
 	upload_verification: std::sync::Mutex<Option<upload::Waiting>>,
@@ -130,41 +123,6 @@ pub struct DiscordApi {
 	/// Test clock for a timeout expiry. Production always uses the wall clock.
 	#[cfg(test)]
 	timeout_clock: std::sync::Mutex<Option<std::sync::Arc<dyn Fn() -> i64 + Send + Sync>>>,
-}
-struct ProxyState {
-	receiver: tokio::sync::watch::Receiver<Option<proxy::ApiProxy>>,
-	cached: Option<(proxy::ApiProxy, Client)>,
-}
-
-impl ProxyState {
-	/// The client for the configured route, waiting until a route is configured.
-	async fn client(&mut self, direct: &Client) -> Result<Client, Failure> {
-		let route = loop {
-			let current = self.receiver.borrow_and_update().clone();
-			if let Some(route) = current {
-				break route;
-			}
-			self.cached = None;
-			self.receiver
-				.changed()
-				.await
-				.map_err(|_| Failure::ProtocolAt("API proxy configuration unavailable"))?;
-		};
-		if let Some((previous, client)) = &self.cached
-			&& previous == &route
-		{
-			return Ok(client.clone());
-		}
-		// Drop the old route first: invalid configuration must never reuse a direct connection.
-		self.cached = None;
-		let client = if route == proxy::ApiProxy::Direct {
-			direct.clone()
-		} else {
-			api_client(&route)?
-		};
-		self.cached = Some((route, client.clone()));
-		Ok(client)
-	}
 }
 /// Asks Discord for this device's installation ID and keeps it. Best effort and bounded.
 async fn read_installation(client: &Client, base: &str) {
@@ -213,22 +171,17 @@ const MAX_APP_PAGE: usize = 1024 * 1024;
 /// (the number moved by about 1,300 in a day). The desktop client gets its own from this
 /// document; the request carries a page load's headers and no credential. A cold start's
 /// exact headers are unverified: the recording was a reload. Best effort and bounded.
-async fn read_build_number(route: &proxy::ApiProxy) {
+async fn read_build_number() {
 	static READ: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 	READ.get_or_init(|| async {
 		// Tests stay offline and keep the built-in number.
-		#[cfg(test)]
-		let _ = route;
 		#[cfg(not(test))]
 		{
 			let fetch = async {
-				let builder = browser_transport(Client::builder())
+				let response = browser_transport(Client::builder())
 					.redirect(wreq::redirect::Policy::none())
 					.retry(wreq::retry::Policy::never())
-					.cookie_provider(device::store().clone());
-				let response = route
-					.client_builder(builder)
-					.ok()?
+					.cookie_provider(device::store().clone())
 					.build()
 					.ok()?
 					.get(APP_PAGE)
@@ -282,12 +235,8 @@ async fn read_build_number(route: &proxy::ApiProxy) {
 }
 /// Learns the current web build before a session's REST client is built and its Gateway
 /// identifies, so both report it from their first request; see [`read_build_number`].
-pub async fn ensure_build_number(routes: &tokio::sync::watch::Receiver<Option<proxy::ApiProxy>>) {
-	// Without a route yet the read could only wait; a later session makes it instead.
-	let route = routes.borrow().clone();
-	if let Some(route) = route {
-		read_build_number(&route).await;
-	}
+pub async fn ensure_build_number() {
+	read_build_number().await;
 }
 /// Puts the identity as it is now on `request`. A client's default headers hold it as it was
 /// when the client was built; the web build, focus and heartbeat session change after that.
@@ -468,20 +417,17 @@ pub(crate) fn browser_transport(builder: wreq::ClientBuilder) -> wreq::ClientBui
 		.emulation(client_core::fingerprint::emulation())
 		.user_agent(client_core::fingerprint::user_agent())
 }
-fn api_client(route: &proxy::ApiProxy) -> Result<Client, Failure> {
-	let builder = browser_transport(Client::builder())
+fn api_client() -> Result<Client, Failure> {
+	browser_transport(Client::builder())
 		.redirect(wreq::redirect::Policy::none())
 		// Keep writes single-attempt, including attachment slot allocation.
 		.retry(wreq::retry::Policy::never())
 		.timeout(Duration::from_secs(20))
 		.connect_timeout(Duration::from_secs(10))
 		.default_headers(fingerprint_headers()?)
-		.cookie_provider(device::store().clone());
-	route
-		.client_builder(builder)
-		.map_err(Failure::ProtocolAt)?
+		.cookie_provider(device::store().clone())
 		.build()
-		.map_err(|_| Failure::ProtocolAt("API proxy connection unavailable"))
+		.map_err(|_| Failure::ProtocolAt("Discord REST client unavailable"))
 }
 /// How long a profile card waits for its optional board-game names and collectible artwork;
 /// a card without them is still complete, so it opens rather than waiting on a slow read.
@@ -489,27 +435,13 @@ fn api_client(route: &proxy::ApiProxy) -> Result<Client, Failure> {
 const PROFILE_EXTRAS: Duration = Duration::from_secs(2);
 impl DiscordApi {
 	pub fn new(secret: Arc<SessionSecret>) -> Result<Self, Failure> {
-		Self::with_proxy(
-			secret,
-			tokio::sync::watch::channel(Some(proxy::ApiProxy::Direct)).1,
-		)
-	}
-	/// None waits for extension configuration; requests never race ahead using a direct route.
-	pub fn with_proxy(
-		secret: Arc<SessionSecret>,
-		receiver: tokio::sync::watch::Receiver<Option<proxy::ApiProxy>>,
-	) -> Result<Self, Failure> {
-		let client = api_client(&proxy::ApiProxy::Direct)?;
+		let client = api_client()?;
 		Ok(Self {
 			interaction_session: std::sync::Mutex::new(None),
 			upload_client: tokio::sync::OnceCell::new(),
 			upload_verification: std::sync::Mutex::new(None),
 			ack_token: Mutex::new(zeroize::Zeroizing::new(None)),
 			client,
-			proxy: Mutex::new(ProxyState {
-				receiver,
-				cached: None,
-			}),
 			secret,
 			cooldown: Mutex::new(Instant::now()),
 			admission: admission::Admission::default(),
@@ -532,9 +464,7 @@ impl DiscordApi {
 	pub async fn ensure_installation(&self) {
 		// One attempt per process: a reconnect must not wait on an endpoint that gave no ID.
 		static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-		// Without a route yet the request could only wait; a later connection asks instead.
 		if client_core::fingerprint::installation_id().is_some()
-			|| self.proxy.lock().await.receiver.borrow().is_none()
 			|| ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
 		{
 			return;
@@ -543,13 +473,11 @@ impl DiscordApi {
 		let base = API_ORIGIN;
 		#[cfg(test)]
 		let base = self.base.as_str();
-		if let Ok(client) = self.rest_client().await {
-			read_installation(&client, base).await;
-		}
+		read_installation(&self.client, base).await;
 	}
 	/// Credential-free client snapshot for Discord REST; authorization is added per request.
 	pub async fn rest_client(&self) -> Result<Client, Failure> {
-		self.proxy.lock().await.client(&self.client).await
+		Ok(self.client.clone())
 	}
 	async fn block_response(&self, retry_after: Option<f64>) -> Failure {
 		let delay = safe_delay(retry_after)

@@ -167,19 +167,11 @@ impl KeybindAction {
 			Self::PushToMute | Self::CopyIssueDiagnostics | Self::OpenEmojiPicker
 		)
 	}
-
-	pub const fn is_global(self) -> bool {
-		matches!(
-			self,
-			Self::PushToTalk | Self::PushToMute | Self::ToggleMute | Self::ToggleDeafen
-		)
-	}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Keybinds {
-	pub global_enabled: bool,
 	pub show_shortcuts: KeyChord,
 	pub switch_conversation: KeyChord,
 	pub search_conversation: KeyChord,
@@ -269,20 +261,10 @@ where
 
 impl Default for Keybinds {
 	fn default() -> Self {
-		// Discord's defaults; history uses Cmd+[ and Cmd+] on macOS, where Alt+arrows move by word.
-		let (back, forward) = if cfg!(target_os = "macos") {
-			(
-				KeyChord::new("OpenBracket", PRIMARY),
-				KeyChord::new("CloseBracket", PRIMARY),
-			)
-		} else {
-			(
-				KeyChord::new("ArrowLeft", ALT),
-				KeyChord::new("ArrowRight", ALT),
-			)
-		};
+		// Discord's defaults on Windows and Linux.
+		let back = KeyChord::new("ArrowLeft", ALT);
+		let forward = KeyChord::new("ArrowRight", ALT);
 		Self {
-			global_enabled: true,
 			show_shortcuts: KeyChord::new("Slash", PRIMARY),
 			switch_conversation: KeyChord::new("K", PRIMARY),
 			search_conversation: KeyChord::new("F", PRIMARY),
@@ -458,7 +440,6 @@ mod tests {
 		let mut bindings = Keybinds::default();
 		assert!(bindings.is_valid());
 		assert!(bindings.copy_issue_diagnostics.key.is_empty());
-		assert!(!KeybindAction::CopyIssueDiagnostics.is_global());
 		assert!(bindings.push_to_mute.key.is_empty());
 		bindings.push_to_mute = KeyChord::new("MouseExtra1", 0);
 		assert!(bindings.is_valid());

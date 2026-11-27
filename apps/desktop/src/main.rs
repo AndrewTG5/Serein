@@ -19,17 +19,7 @@ mod credentials;
 mod dm_demo;
 mod downloads;
 mod emoji_upload;
-mod extension_app;
-mod extension_bridge;
-mod extension_data_events;
-mod extension_events;
-mod extension_forum_data;
-mod extension_member_details;
-mod extension_message_content;
-mod extension_start_screen;
-mod extensions;
 mod font_import;
-mod game_activity;
 mod game_mentions;
 mod gpu;
 mod gpu_video;
@@ -45,9 +35,7 @@ mod pointer;
 mod polls_demo;
 #[cfg(feature = "demo")]
 mod post_menu_demo;
-mod proxy_auth;
 mod reading_settings;
-mod registered_games;
 #[cfg(feature = "demo")]
 mod rendering_demo;
 #[cfg(target_os = "linux")]
@@ -58,12 +46,10 @@ mod server_settings_demo;
 mod sign_in;
 #[cfg(feature = "demo")]
 mod slash_demo;
-mod spotify;
 mod startup;
 mod sticker_upload;
 mod toggle_setting;
 mod tray_window;
-mod updater;
 mod uploads;
 mod video;
 mod voice;
@@ -212,15 +198,6 @@ fn main() -> eframe::Result {
 		}
 		state.permissions.replace(permissions).unwrap();
 		ui::debug_channel_creation(state);
-		return Ok(());
-	}
-	#[cfg(all(debug_assertions, feature = "demo"))]
-	if std::env::args().any(|arg| arg == "--demo")
-		&& std::env::args().any(|arg| arg == "--demo-check-spotify")
-	{
-		spotify::debug_check();
-		discord_api::spotify::debug_check();
-		discord_gateway::debug_spotify_check();
 		return Ok(());
 	}
 	#[cfg(all(debug_assertions, feature = "demo"))]
@@ -503,16 +480,6 @@ fn main() -> eframe::Result {
 		);
 		return Ok(());
 	}
-	#[cfg(feature = "demo")]
-	if demo && std::env::args().any(|arg| arg == "--demo-check-extensions") {
-		demo_check_extensions();
-		return Ok(());
-	}
-	#[cfg(feature = "demo")]
-	if demo && std::env::args().any(|arg| arg == "--demo-check-updates") {
-		demo_check_updates();
-		return Ok(());
-	}
 	// Native GPU/window capabilities are selected before the first window exists.
 	// The storage worker takes over this connection, so a launch opens the store only once.
 	let store = (!demo).then(local_store::LocalStore::open_default);
@@ -590,16 +557,7 @@ fn main() -> eframe::Result {
 			#[cfg(any(target_os = "windows", target_os = "linux"))]
 			let builder = builder
 				.with_icon(eframe::icon_data::from_png_bytes(icon).expect("bundled app icon"));
-			if cfg!(target_os = "macos") {
-				// Discord-style inline title bar: traffic lights sit over the app's own strip.
-				// eframe swaps in the egui logo when no icon is set; an empty icon keeps the
-				// bundle's Serein.icns in the Dock and app switcher.
-				builder
-					.with_icon(egui::IconData::default())
-					.with_title_shown(false)
-					.with_titlebar_shown(false)
-					.with_fullsize_content_view(true)
-			} else if cfg!(target_os = "windows") {
+			if cfg!(target_os = "windows") {
 				// The app paints its own caption strip and buttons; see `ui::design::window_controls`.
 				builder.with_decorations(false)
 			} else if cfg!(target_os = "linux") {
@@ -626,7 +584,7 @@ fn main() -> eframe::Result {
 		persistence_path: None,
 		..Default::default()
 	};
-	let result = eframe::run_native(
+	eframe::run_native(
 		"Serein",
 		options,
 		Box::new(move |cc| {
@@ -647,8 +605,6 @@ fn main() -> eframe::Result {
 			desktop.instance = instance;
 			if let Some(geometry) = window_geometry {
 				app_settings::restore_window_geometry(&desktop.window, geometry);
-				desktop.maximize_after_show =
-					geometry.maximized && app_settings::maximize_after_show(&desktop.window);
 			}
 			if start_minimized {
 				cc.egui_ctx
@@ -656,195 +612,7 @@ fn main() -> eframe::Result {
 			}
 			Ok(Box::new(desktop))
 		}),
-	);
-	// Quitting mid-share drops media workers that are still closing their encoders, and
-	// NVIDIA's exit handlers crash or deadlock if the process exits during that teardown.
-	if !discord_voice::wait_for_media_threads(std::time::Duration::from_secs(5)) {
-		eprintln!("Screen or camera capture was still closing when Serein exited.");
-	}
-	result
-}
-/// Offline updater flow and settings rendering; never opens an account or installs a package.
-#[cfg(feature = "demo")]
-fn demo_check_updates() {
-	updater::debug_check().expect("offline updater validation");
-	let ctx = egui::Context::default();
-	ui::fonts::install(&ctx);
-	ui::design::apply(&ctx);
-	let runtime = tokio::runtime::Builder::new_current_thread()
-		.enable_all()
-		.build()
-		.unwrap();
-	let mut updater = updater::Updater::new(true);
-	let mut messaging = ui::MessagingUi::default();
-	messaging.build.version = env!("CARGO_PKG_VERSION");
-	messaging.updates.auto_update = false;
-	messaging.updates.check_requested = true;
-	assert!(!updater.sync(&ctx, &runtime, &mut messaging.updates, false));
-	assert!(messaging.updates.available && !messaging.updates.ready);
-	assert!(!messaging.updates.log.is_empty());
-	messaging.updates.download_requested = true;
-	assert!(!updater.sync(&ctx, &runtime, &mut messaging.updates, false));
-	assert!(messaging.updates.ready);
-	messaging.updates.restart_requested = true;
-	assert!(!updater.sync(&ctx, &runtime, &mut messaging.updates, false));
-	let restored: local_store::AppPreferences = serde_json::from_str("{}").unwrap();
-	assert!(!restored.auto_update && restored.update_nightly);
-	let mut settings = app_settings::Settings::default();
-	messaging.updates.nightly = true;
-	settings.observe(&messaging);
-	let encoded = serde_json::to_string(&settings.current).unwrap();
-	settings.current = serde_json::from_str(&encoded).unwrap();
-	settings.apply(&mut messaging);
-	assert!(!messaging.updates.auto_update && messaging.updates.nightly);
-	messaging.open_update_settings();
-	let mut state = test_support::demo_state();
-	for size in [
-		[1120.0, 760.0],
-		app_settings::MIN_WINDOW_SIZE.map(|size| size as f32),
-	] {
-		for theme in [egui::ThemePreference::Dark, egui::ThemePreference::Light] {
-			ctx.set_theme(theme);
-			let output = ctx.run_ui(
-				egui::RawInput {
-					screen_rect: Some(egui::Rect::from_min_size(
-						egui::Pos2::ZERO,
-						egui::vec2(size[0], size[1]),
-					)),
-					..Default::default()
-				},
-				|ui| {
-					let _ = messaging.show(ui, &mut state);
-				},
-			);
-			assert!(!output.shapes.is_empty());
-			output.drop_without_applying_deltas();
-		}
-	}
-	println!("Offline update flow, preference compatibility, and settings rendering passed.");
-}
-/// One offline debug path through the shipped Wasm, reducer, and egui rows.
-#[cfg(feature = "demo")]
-fn demo_check_extensions() {
-	let _ = extensions::demo_check_examples().expect("starter packages activate with consent");
-	let mut state = test_support::demo_state();
-	state.set_preserve_deleted_messages(true);
-	let channel = state.selected.expect("demo conversation");
-	state.timeline.clear();
-	let mut message = test_support::message(600, channel);
-	message.content = "A useful message stays readable".into();
-	message.attachments.clear();
-	message.embeds.clear();
-	state.timeline.insert(message.clone(), true, false).unwrap();
-	state.apply(Envelope {
-		generation: state.generation,
-		event: Event::Delete {
-			channel,
-			id: message.id,
-		},
-	});
-	assert!(state.timeline.is_deleted(message.id));
-	assert!(
-		state.timeline.get(message.id).is_none(),
-		"deleted messages cannot receive service actions"
-	);
-	assert_eq!(
-		state.timeline.get_display(message.id).unwrap().content,
-		message.content
-	);
-	state
-		.timeline
-		.insert(message.clone(), false, false)
-		.unwrap();
-	assert!(
-		state.timeline.get(message.id).is_none(),
-		"stale history cannot resurrect a deletion"
-	);
-	let ctx = egui::Context::default();
-	ui::fonts::install(&ctx);
-	ui::design::apply(&ctx);
-	let mut messaging = ui::MessagingUi::default();
-	let mut saw_deleted = false;
-	let mut saw_author = false;
-	let mut saw_avatar = false;
-	for _ in 0..3 {
-		let mut deleted_color = egui::Color32::TRANSPARENT;
-		let frame = ctx.run_ui(
-			egui::RawInput {
-				screen_rect: Some(egui::Rect::from_min_size(
-					egui::Pos2::ZERO,
-					egui::vec2(1120.0, 760.0),
-				)),
-				..Default::default()
-			},
-			|ui| {
-				deleted_color = ui::design::palette(ui).danger;
-				let _ = messaging.show(ui, &mut state);
-			},
-		);
-		let body_left = frame.shapes.iter().find_map(|shape| match &shape.shape {
-			egui::Shape::Text(text) if text.galley.text() == message.content => Some(text.pos.x),
-			_ => None,
-		});
-		for shape in &frame.shapes {
-			if let egui::Shape::Text(text) = &shape.shape {
-				assert!(
-					!text
-						.galley
-						.text()
-						.contains("Deleted - kept by Message delete protector")
-				);
-				if text.galley.text() == message.content {
-					assert!(
-						text.galley
-							.job
-							.sections
-							.iter()
-							.all(|section| section.format.color == deleted_color)
-					);
-					saw_deleted = true;
-				}
-				saw_author |= text.galley.text() == message.author.name
-					&& body_left.is_some_and(|left| (text.pos.x - left).abs() < 0.1);
-			}
-			if let egui::Shape::Rect(image) = &shape.shape
-				&& image.brush.is_some()
-			{
-				let rect = image.rect;
-				saw_avatar |= (rect.width() - 40.0).abs() < 0.1
-					&& (rect.height() - 40.0).abs() < 0.1
-					&& body_left.is_some_and(|left| (rect.right() + 16.0 - left).abs() < 0.1);
-			}
-		}
-		frame.drop_without_applying_deltas();
-	}
-	assert!(
-		saw_deleted && saw_author && saw_avatar,
-		"retained row renders red text ({saw_deleted}), author ({saw_author}), and a normal 40-pixel avatar ({saw_avatar})"
-	);
-	state.discard_preserved_deleted(message.id);
-	assert!(
-		state.timeline.get_display(message.id).is_none(),
-		"local remove drops the retained payload"
-	);
-	state.set_preserve_deleted_messages(false);
-	let next = test_support::message(601, channel);
-	state.timeline.insert(next.clone(), true, false).unwrap();
-	state.apply(Envelope {
-		generation: state.generation,
-		event: Event::Delete {
-			channel,
-			id: next.id,
-		},
-	});
-	assert!(
-		state.timeline.get_display(next.id).is_none(),
-		"loaded deletes disappear with the extension disabled"
-	);
-	assert!(state.timeline.get(next.id).is_none());
-	println!(
-		"Extension debug check passed: starter packages, consent, retained deleted row, stale-history rejection and local remove."
-	);
+	)
 }
 
 fn parse_frame_sample(demo: bool, value: &str) -> Result<(Duration, Duration), &'static str> {
@@ -1068,20 +836,12 @@ impl SessionEnd {
 /// Window placement, scale, monitor size and focus; any change re-reads the monitor's refresh rate.
 type MonitorKey = (Option<egui::Rect>, Option<f32>, Option<egui::Vec2>, bool);
 struct Desktop {
-	proxy_auth: proxy_auth::Authentication,
-	api_proxy: tokio::sync::watch::Sender<Option<discord_api::proxy::ApiProxy>>,
-	extensions: extension_bridge::Bridge,
-	/// Plugin start-screen playback; its textures exist only while that screen shows.
-	start_screen: ui::StartScreenView,
-	extension_close_pending: bool,
 	login: Option<platform::LoginView>,
 	native: native_login::NativeLogin,
 	captcha: captcha::Captcha,
 	connection: Option<connection::Connection>,
 	state: State,
 	messaging: ui::MessagingUi,
-	/// Last invite counter a local Rich Presence client published, so it opens exactly once.
-	rpc_invite_seen: u64,
 	pointer: pointer::Pointer,
 	downloads: downloads::Downloads,
 	audio: audio::Audio,
@@ -1111,8 +871,6 @@ struct Desktop {
 	window: Arc<winit::window::Window>,
 	/// The recent-page request whose cached window was already asked for.
 	cached_history_request: Option<(model::Id, u64)>,
-	/// The saved maximized state still has to be re-applied once the window is shown.
-	maximize_after_show: bool,
 	monitor_geometry: Option<MonitorKey>,
 	monitor_period: Option<Duration>,
 	frame_metrics: FrameMetrics,
@@ -1121,8 +879,6 @@ struct Desktop {
 	window_minimum: Option<winit::dpi::PhysicalSize<u32>>,
 	/// A sampled placement waiting to remain unchanged for the rest interval.
 	geometry_rest: app_settings::GeometryRest,
-	/// The user's own placement while a plugin start screen or interface layout sizes the window.
-	plugin_size: app_settings::PluginWindowSize,
 	#[cfg(feature = "demo")]
 	rendering_demo: Option<rendering_demo::RenderingDemo>,
 	avatars: Option<avatars::AvatarWorker>,
@@ -1146,28 +902,21 @@ struct Desktop {
 	app_settings: app_settings::Settings,
 	font_picker: Option<std::sync::mpsc::Receiver<font_import::Selected>>,
 	font_families: Option<std::sync::mpsc::Receiver<Vec<String>>>,
-	updater: updater::Updater,
-	game_activity: toggle_setting::Settings,
 	game_mentions: game_mentions::Loader,
-	registered_games: registered_games::Registered,
 	tray_setting: toggle_setting::Settings,
 	startup: startup::Startup,
 	/// Set by the startup G-SYNC check; taken once to offer the steady refresh rate.
 	gsync: std::sync::Arc<std::sync::atomic::AtomicBool>,
 	tray: Option<platform::tray::Tray>,
-	hotkeys: platform::hotkeys::Hotkeys,
 	/// When a released push-to-talk key stops transmitting, after the release delay.
 	ptt_release: Option<std::time::Instant>,
 	/// Push-to-talk chords last frame, so rebinding ends the key hold instead of lingering.
-	ptt_chords: (bool, Vec<model::KeyChord>),
+	ptt_chords: Vec<model::KeyChord>,
 	/// Linux desktop light/dark preference; winit reports it everywhere else.
 	system_theme: platform::system_theme::SystemTheme,
 	tray_error: Option<&'static str>,
 	tray_window: tray_window::State,
-	/// Native menu bar, retitled whenever the interface language changes.
-	#[cfg(target_os = "macos")]
-	app_menu: Option<(platform::app_menu::AppMenu, ui::i18n::Language)>,
-	/// Show requests from later launches and macOS Dock reopens.
+	/// Show requests from later launches.
 	instance: platform::single_instance::Instance,
 	/// `--demo-reply`: keeps two synthetic typists active on the selected fixture channel.
 	#[cfg(feature = "demo")]
@@ -1186,14 +935,6 @@ struct Desktop {
 	/// Whether this launch already restarted a session with a token Discord issued in READY.
 	/// Once is enough: a service that kept replacing tokens must not loop the login.
 	token_refreshed: bool,
-	/// Where the opt-in diagnostic log belongs, resolved once so a Settings change needs no lookup.
-	log_directory: Option<std::path::PathBuf>,
-	/// Whether the first frame has reported the start-up install's result to the settings page.
-	log_verified: bool,
-	/// Whether the system refused this process the shell, so the folder button copies instead.
-	log_open_refused: bool,
-	/// A diagnostics file being written after the owner picked a destination.
-	diagnostics_save: Option<std::sync::mpsc::Receiver<Option<Result<std::path::PathBuf, ()>>>>,
 	account_presences: std::collections::BTreeMap<model::Id, model::OwnPresence>,
 	presence_load_pending: bool,
 	deferred_connect: Option<(SessionSecret, bool)>,
@@ -1202,8 +943,6 @@ struct Desktop {
 	/// Saved account awaiting the owner's confirmation before it is forgotten.
 	confirming_forget: Option<model::Id>,
 	credential_status: &'static str,
-	/// Why the last connection ended, kept for the diagnostics report after it is dropped.
-	last_stop: Option<SessionStop>,
 	/// Until when the sign-in failure copy button reads "Copied".
 	sign_in_copied: Option<f64>,
 	/// The credential message the sign-in screen is showing and when it appeared, so a one-off
@@ -1231,46 +970,6 @@ struct Desktop {
 	#[cfg(feature = "demo")]
 	synthetic_id: u64,
 	token_input: Zeroizing<String>,
-}
-/// Why a connection ended. Fixed labels, flags and redacted details only, so the diagnostics
-/// report can show it whether or not logging was on.
-struct SessionStop {
-	reason: &'static str,
-	detail: Option<Box<str>>,
-	/// Whether the connection had reached READY.
-	ready: bool,
-	gateway: Option<(discord_gateway::Report, std::time::Instant)>,
-	at: std::time::Instant,
-}
-/// One Gateway report as a diagnostics line: its own constants and numbers.
-fn describe_gateway_report(
-	(report, at): &(discord_gateway::Report, std::time::Instant),
-	now: std::time::Instant,
-) -> String {
-	use discord_gateway::Action;
-	use std::fmt::Write;
-	let mut line = match report.action {
-		Action::Reconnecting => "closed, reconnecting".to_owned(),
-		Action::Recovering { wait_secs } => {
-			format!("fresh session {} after {wait_secs} s", report.recoveries)
-		}
-		Action::BudgetSpent => "fresh-session budget spent".to_owned(),
-		Action::Stopped => "stopped".to_owned(),
-	};
-	let _ = write!(line, " · {}", report.cause);
-	if let Some(code) = report.code {
-		let _ = write!(line, " {code}");
-	}
-	if !report.dispatch.is_empty() {
-		let _ = write!(line, " {}", report.dispatch);
-	}
-	let _ = write!(
-		line,
-		" · ready={} · {} s ago",
-		report.ready,
-		now.duration_since(*at).as_secs()
-	);
-	line
 }
 /// Records the few session and gateway milestones that explain a reconnect. Payloads, identifiers
 /// and credentials never reach the log: only fixed labels and the event's own kind.
@@ -1946,7 +1645,6 @@ impl Desktop {
 		cache_pending += usize::from(presence_load_pending);
 		let mut app_settings = app_settings::Settings::from_preferences(preferences);
 		let mut reading = reading_settings::ReadingSettings::default();
-		let mut game_activity = toggle_setting::Settings::default();
 		let mut tray_setting = toggle_setting::Settings::with_default(true);
 		if cache.as_ref().is_some_and(|cache| {
 			cache.queue(
@@ -1958,17 +1656,6 @@ impl Desktop {
 			cache_pending += 1;
 		} else if !demo {
 			tray_setting.failed = true;
-		}
-		if cache.as_ref().is_some_and(|cache| {
-			cache.queue(
-				state.generation,
-				model::Id(0),
-				cache::Operation::LoadGameActivity,
-			)
-		}) {
-			cache_pending += 1;
-		} else if !demo {
-			game_activity.failed = true;
 		}
 		if let Some(cache) = &cache {
 			if cache.queue(
@@ -2014,6 +1701,7 @@ impl Desktop {
 		}
 		messaging.minimize_to_tray = tray_setting.enabled;
 		app_settings.apply(&mut messaging);
+		state.set_preserve_deleted_messages(messaging.preserve_deleted_messages);
 		#[cfg(feature = "demo")]
 		if demo {
 			// Fixtures never show first-run setup unless a capture asks for it.
@@ -2066,14 +1754,6 @@ impl Desktop {
 				}
 			});
 		}
-		// `--demo-update`: a pending release without any network check. The system title bar
-		// comes with it, since that is when the sidebar prompt stands in for the title strip.
-		#[cfg(feature = "demo")]
-		if demo && std::env::args().any(|arg| arg == "--demo-update") {
-			messaging.hide_title_bar = true;
-			// The demo updater owns the flags, so ask it for its synthetic release.
-			messaging.updates.check_requested = true;
-		}
 		// `--demo-toast`: representative semantic colors, so the transient notice layer
 		// can be captured without provoking a real failure.
 		#[cfg(feature = "demo")]
@@ -2089,11 +1769,6 @@ impl Desktop {
 			messaging
 				.toasts
 				.push(ui::design::Level::Success, "Friend request sent");
-		}
-		#[cfg(feature = "demo")]
-		if demo && std::env::args().any(|arg| arg == "--demo-game-activity") {
-			messaging.share_game_activity = true;
-			messaging.own_game = Some("Playing osu!".into());
 		}
 		// `--demo-steady-refresh`: the steady refresh setting starts on, for frame-cadence samples.
 		#[cfg(feature = "demo")]
@@ -2219,15 +1894,6 @@ impl Desktop {
 		}
 		#[cfg(feature = "demo")]
 		if demo
-			&& let Some(tab) = std::env::args().find_map(|arg| {
-				arg.strip_prefix("--demo-theme-maker")
-					.map(|rest| rest.trim_start_matches('=').to_owned())
-			}) {
-			// `--demo-theme-maker` or `--demo-theme-maker=advanced`.
-			messaging.preview_theme_maker(&tab);
-		}
-		#[cfg(feature = "demo")]
-		if demo
 			&& std::env::args().any(|arg| arg == "--demo-threads")
 			&& let Some(selected) = state.selected
 		{
@@ -2268,11 +1934,7 @@ impl Desktop {
 			if let Some(list) = &state.members {
 				state.members = Some(demo_members(&state, list.guild, list.channel, list.request));
 			}
-			let user = if messaging.share_game_activity {
-				state.user.clone().expect("demo has a current user")
-			} else {
-				test_support::message(1, model::Id(20)).author
-			};
+			let user = test_support::message(1, model::Id(20)).author;
 			messaging.preview_profile(user);
 			state.status = "Offline fixture · synthetic profile card opened at startup";
 		}
@@ -2469,7 +2131,6 @@ impl Desktop {
 				state
 					.invites
 					.insert("serein".into(), (std::time::Instant::now(), None));
-				messaging.open_rpc_invite(state.generation, "serein".into());
 			} else {
 				messaging.preview_join_server(state.generation);
 			}
@@ -2497,11 +2158,9 @@ impl Desktop {
 			if form {
 				native.preview(&rest);
 			}
-			// `=settings` opens the sign-in settings; `=settings-updates` on its updates page.
-			match rest.as_str() {
-				"settings" => messaging.open_sign_in_settings(),
-				"settings-updates" => messaging.open_update_settings(),
-				_ => {}
+			// `=settings` opens the sign-in settings.
+			if rest == "settings" {
+				messaging.open_sign_in_settings();
 			}
 			if !form && !matches!(rest.as_str(), "new" | "panels") {
 				messaging.accounts = state
@@ -2585,13 +2244,6 @@ impl Desktop {
 			// Offline messaging permissions settle in client-core without a command.
 			state.messaging_permissions.pending = true;
 		}
-		let mut hotkeys = platform::hotkeys::Hotkeys::new({
-			let ctx = cc.egui_ctx.clone();
-			move || ctx.request_repaint()
-		});
-		if !demo {
-			hotkeys.sync(&messaging.keybinds, messaging.voice_push_to_talk, &runtime);
-		}
 		let system_theme = platform::system_theme::SystemTheme::watch(&runtime, {
 			let ctx = cc.egui_ctx.clone();
 			move || ctx.request_repaint()
@@ -2630,30 +2282,13 @@ impl Desktop {
 			tray_window.watch_session(&cc.egui_ctx);
 			tray_window
 		};
-		#[cfg(target_os = "macos")]
-		let app_menu = {
-			let wake = cc.egui_ctx.clone();
-			platform::app_menu::AppMenu::new(
-				window.clone(),
-				move || wake.request_repaint(),
-				ui::i18n::translate,
-			)
-			.ok()
-			.map(|menu| (menu, ui::i18n::Language::System))
-		};
 		Ok(Self {
-			proxy_auth: proxy_auth::Authentication::default(),
-			api_proxy: tokio::sync::watch::channel(None).0,
-			extensions: extension_bridge::Bridge::default(),
-			start_screen: ui::StartScreenView::default(),
-			extension_close_pending: false,
 			login: None,
 			native,
 			captcha: captcha::Captcha::default(),
 			connection: None,
 			state,
 			messaging,
-			rpc_invite_seen: 0,
 			pointer: pointer::Pointer::default(),
 			downloads: downloads::Downloads::default(),
 			audio: audio::Audio::default(),
@@ -2691,14 +2326,12 @@ impl Desktop {
 				.then(|| platform::window_effects::Blur::new(window.clone())),
 			window,
 			cached_history_request: None,
-			maximize_after_show: false,
 			monitor_geometry: None,
 			monitor_period: None,
 			frame_metrics: FrameMetrics::new(frame_sample),
 			memory_diagnostics: MemoryDiagnostics::from_env(),
 			window_minimum: None,
 			geometry_rest: app_settings::GeometryRest::default(),
-			plugin_size: app_settings::PluginWindowSize::default(),
 			#[cfg(feature = "demo")]
 			rendering_demo: (demo && std::env::args().any(|arg| arg == "--demo-rendering"))
 				.then(rendering_demo::RenderingDemo::default),
@@ -2722,25 +2355,15 @@ impl Desktop {
 			app_settings,
 			font_picker: None,
 			font_families: None,
-			updater: updater::Updater::new(demo),
-			game_activity,
 			game_mentions: Default::default(),
-			registered_games: if demo {
-				registered_games::Registered::default()
-			} else {
-				registered_games::Registered::load()
-			},
 			tray_setting,
 			startup,
 			gsync,
 			tray: None,
 			tray_window,
-			#[cfg(target_os = "macos")]
-			app_menu,
 			instance: Default::default(),
-			hotkeys,
 			ptt_release: None,
-			ptt_chords: (true, Vec::new()),
+			ptt_chords: Vec::new(),
 			system_theme,
 			tray_error: None,
 			#[cfg(feature = "demo")]
@@ -2753,10 +2376,6 @@ impl Desktop {
 			pending_save: None,
 			pending_account_save: None,
 			token_refreshed: false,
-			log_directory: local_store::data_dir().ok().map(|root| root.join("logs")),
-			log_verified: false,
-			log_open_refused: false,
-			diagnostics_save: None,
 			account_presences: std::collections::BTreeMap::new(),
 			presence_load_pending,
 			deferred_connect: None,
@@ -2765,7 +2384,6 @@ impl Desktop {
 			confirming_forget: sign_in_forget,
 			sign_in_copied: None,
 			sign_in_notice: None,
-			last_stop: None,
 			credential_status: if demo {
 				""
 			} else if loading_saved {
@@ -2831,224 +2449,6 @@ impl Desktop {
 			}
 		}
 		false
-	}
-	/// Applies the owner's diagnostic log choice and opens the log folder when the page asks for
-	/// it. The first frame also reports a start-up install that could not write, so the page
-	/// explains instead of promising a file. Nothing here touches an account or a service.
-	fn sync_diagnostics_log(&mut self, ctx: &egui::Context) {
-		if self.fixture_only || self.state.demo {
-			self.messaging.open_log_folder_requested = false;
-			return;
-		}
-		let level = self.messaging.diagnostics_log;
-		if diagnostics::level() != level || !self.log_verified {
-			self.log_verified = true;
-			self.apply_diagnostics_log(level);
-		}
-		if diagnostics::install_status() == diagnostics::InstallStatus::Pending {
-			ctx.request_repaint_after(Duration::from_millis(50));
-			return;
-		}
-		self.messaging.diagnostics_log_failed =
-			diagnostics::install_status() == diagnostics::InstallStatus::Failed;
-		self.messaging.diagnostics_log_path =
-			diagnostics::path().map(|path| path.display().to_string());
-		if self.messaging.open_log_folder_requested {
-			self.messaging.open_log_folder_requested = false;
-			self.messaging.diagnostics_log_open_failed = false;
-			// A folder repaired outside the app starts working here instead of after a restart.
-			if self.messaging.diagnostics_log_failed {
-				self.apply_diagnostics_log(self.messaging.diagnostics_log);
-				ctx.request_repaint_after(Duration::from_millis(50));
-				return;
-			}
-			let folder = diagnostics::path()
-				.and_then(|path| path.parent().map(std::path::Path::to_path_buf))
-				.or_else(|| self.log_directory.clone());
-			if let Some(folder) = folder {
-				// A button that appears to do nothing is worse than a logged reason. Once the
-				// system has refused the shell for this process, asking again only repeats the
-				// refusal, so the path goes to the clipboard instead.
-				if self.log_open_refused {
-					ctx.copy_text(folder.display().to_string());
-					self.messaging.diagnostics_log_open_failed = true;
-				} else if let Err(code) = platform::open_folder(&folder) {
-					self.log_open_refused = true;
-					self.messaging.diagnostics_log_open_failed = true;
-					// The system refused the shell; the path still has to reach the owner.
-					ctx.copy_text(folder.display().to_string());
-					diagnostics::record_fields(
-						diagnostics::Category::App,
-						diagnostics::Level::Warn,
-						"log folder not opened",
-						&[("code", code.into())],
-					);
-					// Whether process creation works at all separates a shell policy from a
-					// security product that blocks this binary from starting anything.
-					match platform::spawn_probe() {
-						Ok(()) => diagnostics::record(
-							diagnostics::Category::App,
-							diagnostics::Level::Warn,
-							"process creation works",
-						),
-						Err(probe) => diagnostics::record_fields(
-							diagnostics::Category::App,
-							diagnostics::Level::Warn,
-							"process creation refused",
-							&[("code", probe.into())],
-						),
-					}
-				}
-			}
-		}
-	}
-	/// Applies a log level, names the file in the page and reports a folder that cannot be written
-	/// instead of promising one. A machine with no resolvable data folder still gets a log: the
-	/// crate falls back to its own folder in the temporary directory and the page names it.
-	fn apply_diagnostics_log(&mut self, level: diagnostics::Level) {
-		let directory = self
-			.log_directory
-			.clone()
-			.unwrap_or_else(diagnostics::fallback_directory);
-		diagnostics::install(level, directory);
-		self.messaging.diagnostics_log_failed = false;
-		self.messaging.diagnostics_log_path =
-			diagnostics::path().map(|path| path.display().to_string());
-	}
-	/// One text file for a bug report: environment, subsystem statuses and the recent log. Every
-	/// value is a flag, a number, or a status string the interface already shows; account, channel,
-	/// message, path and credential values stay out of it.
-	fn diagnostics_report(&self, ctx: &egui::Context) -> String {
-		use std::fmt::Write;
-		let mut report = String::with_capacity(24 * 1024);
-		report.push_str("# Serein diagnostics\n\n");
-		report.push_str(&self.messaging.diagnostic_info(ctx));
-		report.push('\n');
-		let log_file = diagnostics::path()
-			.map(|path| path.display().to_string())
-			.unwrap_or_else(|| "none".into());
-		let _ = writeln!(report, "\n- **Log level:** {:?}", diagnostics::level());
-		let _ = writeln!(report, "- **Log file:** {log_file}");
-		let _ = writeln!(report, "- **Local cache:** {}", self.cache_status);
-		let _ = writeln!(report, "- **Saved login:** {}", self.credential_status);
-		let _ = writeln!(
-			report,
-			"- **Session:** authenticated={} gateway={} connection={}",
-			self.state.auth == AuthState::Authenticated,
-			self.state.gateway_connected,
-			self.connection.is_some()
-		);
-		let now = std::time::Instant::now();
-		let or_none = |text: &str| if text.is_empty() { "none" } else { text }.to_owned();
-		let _ = writeln!(report, "- **Status:** {}", or_none(self.state.status));
-		let _ = writeln!(
-			report,
-			"- **Failure detail:** {}",
-			or_none(self.state.failure_detail.as_deref().unwrap_or_default())
-		);
-		let stop = self.last_stop.as_ref();
-		let _ = writeln!(
-			report,
-			"- **Last stop:** {}",
-			stop.map_or_else(
-				|| "none".to_owned(),
-				|stop| format!(
-					"{} · {} · ready={} · {} s ago",
-					stop.reason,
-					or_none(stop.detail.as_deref().unwrap_or_default()),
-					stop.ready,
-					now.duration_since(stop.at).as_secs()
-				)
-			)
-		);
-		// A live connection's latest Gateway report, else the one its stop kept.
-		let gateway = self
-			.connection
-			.as_ref()
-			.and_then(|connection| *connection.gateway_report.lock().ok()?)
-			.or_else(|| stop?.gateway);
-		let _ = writeln!(
-			report,
-			"- **Gateway:** {}",
-			gateway.map_or_else(
-				|| "no close, recovery or stop recorded".to_owned(),
-				|gateway| describe_gateway_report(&gateway, now)
-			)
-		);
-		let call = match self.state.voice.active.as_ref() {
-			Some(call) if call.phase == client_core::voice::Phase::Failed => "failed",
-			Some(_) => "active",
-			None => "none",
-		};
-		let _ = writeln!(report, "- **Call:** {call}");
-		let _ = writeln!(
-			report,
-			"- **Voice devices:** {}",
-			self.messaging.voice_device_status
-		);
-		let _ = writeln!(
-			report,
-			"- **Notifications:** {}",
-			self.messaging.notification_status
-		);
-		report.push('\n');
-		report.push_str(&self.messaging.memory_report(ctx));
-		report.push_str("\n## Recent log\n\n```\n");
-		report.push_str(&diagnostics::recent(400));
-		report.push_str("\n```\n");
-		report
-	}
-	/// Writes that report after the owner picks a destination, and names the file in the page.
-	fn sync_diagnostics_save(&mut self, ctx: &egui::Context) {
-		if std::mem::take(&mut self.messaging.diagnostics_save_requested)
-			&& self.diagnostics_save.is_none()
-		{
-			let report = self.diagnostics_report(ctx);
-			let (send, receive) = std::sync::mpsc::sync_channel(1);
-			let parent = self.window.clone();
-			let wake = ctx.clone();
-			self.runtime.spawn(async move {
-				let destination =
-					platform::save::text_destination(parent, "serein-diagnostics.txt").await;
-				let outcome = match destination {
-					Some(path) => {
-						let written = path.clone();
-						match tokio::task::spawn_blocking(move || std::fs::write(&written, report))
-							.await
-						{
-							Ok(Ok(())) => Some(Ok(path)),
-							_ => Some(Err(())),
-						}
-					}
-					// The owner closed the dialog: nothing to report and nothing to hide.
-					None => None,
-				};
-				let _ = send.send(outcome);
-				wake.request_repaint();
-			});
-			self.diagnostics_save = Some(receive);
-		}
-		if let Some(receiver) = &self.diagnostics_save
-			&& let Ok(outcome) = receiver.try_recv()
-		{
-			match outcome {
-				Some(Ok(path)) => {
-					self.messaging.diagnostics_saved_path = Some(path.display().to_string());
-					diagnostics::record(
-						diagnostics::Category::App,
-						diagnostics::Level::Info,
-						"diagnostics saved",
-					);
-				}
-				Some(Err(())) => diagnostics::record(
-					diagnostics::Category::App,
-					diagnostics::Level::Warn,
-					"diagnostics not saved",
-				),
-				None => {}
-			}
-			self.diagnostics_save = None;
-		}
 	}
 	fn save_app_preferences(&mut self) {
 		if self.fixture_only || self.state.demo {
@@ -3285,97 +2685,8 @@ impl Desktop {
 			ctx.request_repaint();
 		}
 	}
-	/// Native menu bar commands. Editing commands arrive as the events their shortcuts send.
-	#[cfg(target_os = "macos")]
-	fn app_menu(&mut self, ctx: &egui::Context) {
-		use platform::app_menu::Command;
-		let Some((menu, language)) = &mut self.app_menu else {
-			return;
-		};
-		if *language != self.messaging.language {
-			*language = self.messaging.language;
-			let language = *language;
-			menu.translate(|key| language.text(key));
-		}
-		let key = |key, modifiers, pressed| egui::Event::Key {
-			key,
-			physical_key: Some(key),
-			pressed,
-			repeat: false,
-			modifiers: egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND | modifiers,
-		};
-		while let Some(command) = menu.take_command() {
-			let event = match command {
-				Command::Settings | Command::Updates => {
-					self.tray_window.show(ctx);
-					if self.state.user.is_some() {
-						if command == Command::Settings {
-							self.messaging.open_settings();
-						} else {
-							self.messaging.open_update_settings();
-						}
-					}
-					None
-				}
-				Command::Quit => {
-					self.tray_window.quit(ctx);
-					None
-				}
-				// Never quits, tray or not; that is Quit's job.
-				Command::CloseWindow => {
-					self.tray_window.hide(ctx);
-					None
-				}
-				Command::Undo => Some(key(egui::Key::Z, egui::Modifiers::NONE, true)),
-				Command::Redo => Some(key(egui::Key::Z, egui::Modifiers::SHIFT, true)),
-				Command::SelectAll => Some(key(egui::Key::A, egui::Modifiers::NONE, true)),
-				Command::Cut => Some(egui::Event::Cut),
-				Command::Copy => Some(egui::Event::Copy),
-				Command::Paste => {
-					// Like eframe's Cmd+V: the text, then the key release the composer also
-					// reads to paste files and images.
-					if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text())
-						&& !text.is_empty()
-					{
-						let text = text.replace("\r\n", "\n");
-						ctx.input_mut(|input| input.events.push(egui::Event::Paste(text)));
-					}
-					Some(key(egui::Key::V, egui::Modifiers::NONE, false))
-				}
-				Command::ZoomIn => {
-					egui::gui_zoom::zoom_in(ctx);
-					None
-				}
-				Command::ZoomOut => {
-					egui::gui_zoom::zoom_out(ctx);
-					None
-				}
-				Command::ActualSize => {
-					ctx.set_zoom_factor(1.0);
-					None
-				}
-				Command::Website => {
-					ctx.open_url(egui::OpenUrl::new_tab(
-						"https://github.com/ViceVerse-cz/Serein",
-					));
-					None
-				}
-				Command::ReportIssue => {
-					ctx.open_url(egui::OpenUrl::new_tab(
-						"https://github.com/ViceVerse-cz/Serein/issues/new/choose",
-					));
-					None
-				}
-			};
-			if let Some(event) = event {
-				ctx.input_mut(|input| input.events.push(event));
-			}
-		}
-	}
-	/// Whether closing may keep Serein running without a window. macOS apps stay in the Dock
-	/// until quit, and the Dock icon reopens the window.
 	fn background_available(&self) -> bool {
-		cfg!(target_os = "macos") || self.tray_available()
+		self.tray_available()
 	}
 	fn tray_available(&self) -> bool {
 		if !self.tray_setting.enabled || self.tray_error.is_some() {
@@ -3517,217 +2828,6 @@ impl Desktop {
 		self.messaging
 			.toasts
 			.push(ui::design::Level::Info, "Custom status cleared");
-	}
-	fn sync_game_activity(&mut self, ctx: &egui::Context) {
-		let previous_sharing = (
-			self.messaging.discord_activity_sharing,
-			self.messaging.discord_activity_sharing_busy,
-			self.messaging.discord_activity_sharing_retry,
-		);
-		let previous = (
-			self.messaging.own_game.clone(),
-			self.messaging.game_activity_status,
-		);
-		#[cfg(feature = "demo")]
-		if self.state.demo {
-			let activity = self
-				.messaging
-				.share_game_activity
-				.then(game_activity::demo_activity);
-			self.messaging.own_game = activity.as_ref().map(model::RichActivity::summary);
-			self.messaging.running_game = self
-				.messaging
-				.share_game_activity
-				.then(|| {
-					let renamed = self
-						.messaging
-						.registered_games
-						.iter()
-						.find(|game| game.executable == "osu!.exe");
-					model::registered_games::RunningGame {
-						executable: "osu!.exe".into(),
-						name: renamed.map_or_else(|| "osu!".into(), |game| game.name.clone()),
-						application: Some(model::Id(367_827_983_903_490_050)),
-						renamed: renamed.is_some(),
-					}
-				})
-				.filter(|_| {
-					!self
-						.messaging
-						.registered_games
-						.iter()
-						.any(|game| game.executable == "osu!.exe" && game.hidden)
-				});
-			let changed = self.state.set_local_game_activity(activity);
-			self.messaging.game_activity_status = "settings-activity-status-offline-preview";
-			if changed
-				|| previous
-					!= (
-						self.messaging.own_game.clone(),
-						self.messaging.game_activity_status,
-					) {
-				ctx.request_repaint();
-			}
-			return;
-		}
-		if self.fixture_only {
-			return;
-		}
-		self.registered_games.sync(&mut self.messaging, ctx);
-		self.messaging.running_game = None;
-		self.game_activity
-			.observe(self.messaging.share_game_activity);
-		if self.game_activity.dirty && !self.game_activity.saving {
-			let accepted = self.cache.as_ref().is_some_and(|cache| {
-				cache.queue(
-					self.state.generation,
-					model::Id(0),
-					cache::Operation::SaveGameActivity(self.game_activity.enabled),
-				)
-			});
-			self.game_activity.dirty = false;
-			self.game_activity.saving = accepted;
-			self.game_activity.failed = !accepted;
-			self.cache_pending += usize::from(accepted);
-		}
-		self.messaging.own_game = None;
-		self.messaging.discord_activity_sharing = None;
-		self.messaging.discord_activity_sharing_busy = false;
-		self.messaging.discord_activity_sharing_retry = false;
-		let sharing_request = self.messaging.discord_activity_sharing_request.take();
-		let mut own_activity = None;
-		self.messaging.game_activity_status = self.game_activity.status();
-		if let Some(connection) = &self.connection {
-			let custom_changed = self.extensions.take_rich_presence_change();
-			let custom = self.extensions.rich_presence();
-			connection.custom_rich_presence.send_if_modified(|current| {
-				if !custom_changed && current.as_ref() == custom {
-					return false;
-				}
-				*current = custom.cloned();
-				true
-			});
-			let registered = self.registered_games.games();
-			connection.registered_games.send_if_modified(|current| {
-				if current.as_slice() == registered {
-					return false;
-				}
-				*current = registered.to_vec();
-				true
-			});
-			if self.game_activity.enabled && self.state.gateway_connected {
-				self.messaging.running_game = connection.running_game.borrow().clone();
-			}
-			connection.share_activity.send_if_modified(|enabled| {
-				if *enabled == self.game_activity.enabled {
-					return false;
-				}
-				*enabled = self.game_activity.enabled;
-				true
-			});
-			// A local client may ask for an invite once; the dialog then waits for the user.
-			if let Some((count, code)) = connection.rpc_invite.borrow().clone()
-				&& self.rpc_invite_seen < count
-			{
-				self.rpc_invite_seen = count;
-				self.messaging
-					.open_rpc_invite(self.state.generation, code.clone());
-			}
-			if self.game_activity.enabled && self.state.gateway_connected {
-				match &*connection.game_activity.borrow() {
-					Ok(game) => {
-						self.messaging.own_game = game.as_ref().map(model::RichActivity::summary);
-						own_activity = game.clone();
-						if game.is_some() && !self.game_activity.needs_attention() {
-							use discord_gateway::ActivityObservation as Observation;
-							self.messaging.game_activity_status = match *connection
-								.activity_observation
-								.borrow()
-							{
-								Observation::Unconfirmed => "settings-activity-status-unconfirmed",
-								Observation::ServerReceived => "settings-activity-status-received",
-								Observation::ServerListed => "settings-activity-status-listed",
-								Observation::ServerHidden => {
-									self.messaging.discord_activity_sharing_retry = true;
-									"settings-activity-status-hidden"
-								}
-								Observation::ServerMissing => "settings-activity-status-missing",
-							};
-						}
-					}
-					Err(error) => self.messaging.game_activity_status = error,
-				}
-			}
-			if self.game_activity.enabled && self.state.gateway_connected {
-				match *connection.activity_sharing.borrow() {
-					Ok(value) => {
-						self.messaging.discord_activity_sharing = value;
-						self.messaging.discord_activity_sharing_busy = value.is_none();
-						if !self.game_activity.needs_attention() {
-							match value {
-								Some(false) => {
-									self.messaging.game_activity_status =
-										"settings-activity-status-sharing-off"
-								}
-								None => {
-									self.messaging.game_activity_status =
-										"settings-activity-status-checking"
-								}
-								Some(true) => {}
-							}
-						}
-					}
-					Err(_) => {
-						self.messaging.discord_activity_sharing_retry = true;
-						if !self.game_activity.needs_attention() {
-							self.messaging.game_activity_status =
-								"settings-activity-status-check-failed";
-						}
-					}
-				}
-				if let Some(enable) = sharing_request {
-					if connection.activity_sharing_request.try_send(enable).is_ok() {
-						self.messaging.discord_activity_sharing_busy = true;
-						self.messaging.game_activity_status = "settings-activity-status-updating";
-					} else {
-						self.messaging.discord_activity_sharing_retry = true;
-						self.messaging.game_activity_status =
-							"settings-activity-status-request-failed";
-					}
-				}
-			}
-		}
-		// Detected games join Added Games so a wrong detection can be hidden later.
-		let now_ms = std::time::SystemTime::now()
-			.duration_since(std::time::UNIX_EPOCH)
-			.unwrap_or_default()
-			.as_millis()
-			.min(u128::from(u64::MAX)) as u64;
-		self.registered_games.record(&mut self.messaging, now_ms);
-		// Keep the existing game preview; Spotify fills the activity card while no game is active.
-		if own_activity.is_none() && self.state.gateway_connected {
-			own_activity = self.connection.as_ref().and_then(|connection| {
-				connection
-					.spotify_activity
-					.borrow()
-					.as_ref()
-					.map(|activity| activity.display())
-			});
-		}
-		let changed = self.state.set_local_game_activity(own_activity);
-		if changed
-			|| previous_sharing
-				!= (
-					self.messaging.discord_activity_sharing,
-					self.messaging.discord_activity_sharing_busy,
-					self.messaging.discord_activity_sharing_retry,
-				) || previous
-			!= (
-				self.messaging.own_game.clone(),
-				self.messaging.game_activity_status,
-			) {
-			ctx.request_repaint();
-		}
 	}
 	fn request_history_clear(&mut self, account: model::Id) {
 		if self.state.demo || self.fixture_only {
@@ -5133,18 +4233,6 @@ impl Desktop {
 					self.tray_setting.failed = result.is_err();
 					continue;
 				}
-				cache::Outcome::GameActivity(result) => {
-					self.game_activity.restore(*result);
-					if !self.state.demo && !self.fixture_only {
-						self.messaging.share_game_activity = self.game_activity.enabled;
-					}
-					continue;
-				}
-				cache::Outcome::GameActivitySaved(result) => {
-					self.game_activity.saving = false;
-					self.game_activity.failed = result.is_err();
-					continue;
-				}
 				cache::Outcome::ReadingPreferences(result) => {
 					if let Some(value) = self.reading.restore(*result)
 						&& !self.state.demo
@@ -5317,8 +4405,6 @@ impl Desktop {
 				| cache::Outcome::AppPreferencesSaved(_)
 				| cache::Outcome::MinimizeToTray(_)
 				| cache::Outcome::MinimizeToTraySaved(_)
-				| cache::Outcome::GameActivity(_)
-				| cache::Outcome::GameActivitySaved(_)
 				| cache::Outcome::ReadingPreferences(_)
 				| cache::Outcome::ReadingPreferencesSaved(_)
 				| cache::Outcome::Accounts { .. }
@@ -5329,8 +4415,6 @@ impl Desktop {
 			}
 		}
 		self.retry_history_clears();
-		self.sync_diagnostics_log(ctx);
-		self.sync_diagnostics_save(ctx);
 		let mut results = Vec::new();
 		if let Some(store) = &mut self.store {
 			for _ in 0..4 {
@@ -5596,33 +4680,12 @@ impl Desktop {
 				)) {
 				self.notifications.dismiss();
 			}
-			let data_changes = extension_data_events::Changes::capture(&self.state, &event);
-			let extension_events = if self.extensions.has_message_events(&self.state) {
-				extension_events::capture(&self.state, &event.event)
-			} else {
-				Vec::new()
-			};
-			if event.generation == self.state.generation
-				&& (event.event.changes_access()
-					|| matches!(event.event, Event::Disconnected)
-					|| matches!(&event.event, Event::HistoryFailed { channel, request, failure: Failure::Forbidden }
-						if Some(*channel) == self.state.selected && *request == self.state.request && self.state.history_pending))
-			{
-				self.extensions.access_changed(&mut self.messaging);
-			}
 			log_session_event(&event.event);
 			self.state.apply(event);
 			if let Some(message) = takeover_notice {
 				self.messaging
 					.toasts
 					.push(ui::design::Level::Info, ui::i18n::translate(message));
-			}
-			self.extensions.data_changed(data_changes);
-			self.extensions.cancel_stale_message_events(&self.state);
-			for candidate in extension_events {
-				if let Some(event) = candidate.admit(&self.state) {
-					self.extensions.message_event(&self.state, event);
-				}
 			}
 			if user_action_was_pending
 				&& !self.state.user_action_pending()
@@ -5826,14 +4889,6 @@ impl Desktop {
 			if !matches!(self.state.auth, AuthState::Expired | AuthState::Challenged) {
 				self.state.auth = AuthState::Failed;
 			}
-			let (ready, gateway) = stopped.unwrap_or_default();
-			self.last_stop = Some(SessionStop {
-				reason: failure.label(),
-				detail: self.state.failure_detail.clone(),
-				ready,
-				gateway,
-				at: std::time::Instant::now(),
-			});
 			for pending in &mut self.state.pending {
 				if pending.delivery == Delivery::Sending {
 					pending.delivery = Delivery::Ambiguous;
@@ -5974,10 +5029,7 @@ impl Desktop {
 	}
 	fn refresh_monitor(&mut self) -> Option<Duration> {
 		let monitor = self.window.current_monitor()?;
-		// A plugin window size keeps its own minimum until the user's placement returns.
-		if !self.plugin_size.active() {
-			app_settings::update_window_minimum(&self.window, &monitor, &mut self.window_minimum);
-		}
+		app_settings::update_window_minimum(&self.window, &monitor, &mut self.window_minimum);
 		let millihertz = monitor.refresh_rate_millihertz()?;
 		(1_000..=1_000_000)
 			.contains(&millihertz)
@@ -6044,13 +5096,6 @@ impl eframe::App for Desktop {
 	fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
 		// Before the pass begins, so the whole frame resolves System to the same theme.
 		self.sync_system_theme(ctx);
-		if self.maximize_after_show
-			&& self.window.is_visible() == Some(true)
-			&& !self.plugin_size.active()
-		{
-			self.maximize_after_show = false;
-			self.window.set_maximized(true);
-		}
 		// Only this frame's sample may schedule the next placement wake.
 		self.geometry_rest.begin_frame();
 		// Read native size independently of viewport rectangles: Wayland has no global position,
@@ -6058,8 +5103,6 @@ impl eframe::App for Desktop {
 		if !self.fixture_only
 			&& !self.state.demo
 			&& self.app_settings.loaded
-			&& !self.maximize_after_show
-			&& !self.plugin_size.active()
 			&& let Some(viewport) = raw_input.viewports.get(&raw_input.viewport_id)
 			&& viewport.minimized != Some(true)
 			&& viewport.fullscreen != Some(true)
@@ -6157,11 +5200,6 @@ impl eframe::App for Desktop {
 		diagnostics::flush(std::time::Duration::from_millis(500));
 		// Later launches start a new client instead of waking this one while it shuts down.
 		self.instance.release();
-		if self.updater.finish_restart().is_err() {
-			eprintln!(
-				"Could not hand off the prepared update. The installed app was not replaced."
-			);
-		}
 	}
 	/// One UI frame: pumps workers, expires challenges, renders and drains commands.
 	fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
@@ -6237,34 +5275,8 @@ impl eframe::App for Desktop {
 			.as_ref()
 			.is_some_and(|connection| *connection.afk.borrow());
 		self.sync_fonts(ctx);
-		// Raw focus follows the window even while it is hidden and runs no UI pass.
-		self.hotkeys.set_activity(
-			ctx.input(|input| input.raw.focused),
-			self.state.voice.active.is_some(),
-		);
-		self.hotkeys.sync(
-			&self.messaging.keybinds,
-			self.messaging.voice_push_to_talk,
-			&self.runtime,
-		);
-		self.messaging.global_keybind_status = self.hotkeys.status();
-		let voice_toggles = self.hotkeys.take_toggle_pending()
-			| self
-				.messaging
-				.voice_toggle_pressed(ctx, |action, chord| self.hotkeys.is_global(action, chord));
+		let voice_toggles = self.messaging.voice_toggle_pressed(ctx);
 		self.toggle_voice(voice_toggles);
-		if self.updater.sync(
-			ctx,
-			&self.runtime,
-			&mut self.messaging.updates,
-			!cfg!(debug_assertions)
-				&& !self.fixture_only
-				&& !self.state.demo
-				&& (self.app_settings.loaded || self.app_settings.state.touched),
-		) {
-			// Installing needs a real exit, so this close must not stop at the tray.
-			self.tray_window.quit(ctx);
-		}
 		self.state.expire_interaction(std::time::Instant::now());
 		if self.state.interactions.busy() {
 			ctx.request_repaint_after(Duration::from_millis(250));
@@ -6281,31 +5293,8 @@ impl eframe::App for Desktop {
 			self.captcha.close();
 			self.messaging.verification.active = false;
 		}
-		self.extensions.tick(
-			&mut self.state,
-			&mut self.messaging,
-			ctx,
-			&self.runtime,
-			&self.window,
-			self.fixture_only,
-		);
-		if self.extensions.api_proxy_ready() {
-			let route = self.proxy_auth.tick(
-				self.extensions.api_proxy(),
-				&mut self.messaging.extensions.proxy_auth,
-				&self.runtime,
-				ctx,
-				self.fixture_only,
-			);
-			self.api_proxy.send_if_modified(|current| {
-				if *current == route {
-					false
-				} else {
-					*current = route;
-					true
-				}
-			});
-		}
+		self.state
+			.set_preserve_deleted_messages(self.messaging.preserve_deleted_messages);
 		self.sync_customization(ctx);
 		#[cfg(feature = "demo")]
 		if self.demo_typing
@@ -6375,11 +5364,8 @@ impl eframe::App for Desktop {
 		if self.instance.take_show_request() {
 			self.tray_window.show(ctx);
 		}
-		#[cfg(target_os = "macos")]
-		self.app_menu(ctx);
 		// Like Discord, Ctrl+Q exits even when closing the window only hides it to the tray.
 		// Windows reports AltGr as Ctrl+Alt, so AltGr+Q (@ on many layouts) must not quit.
-		#[cfg(not(target_os = "macos"))]
 		if ctx.input_mut(|input| {
 			let quit = input.events.iter().position(|event| {
 				matches!(event, egui::Event::Key {
@@ -6492,8 +5478,7 @@ impl eframe::App for Desktop {
 			}
 		}
 		let talking = self.messaging.voice_push_to_talk && self.state.voice.active.is_some();
-		let held =
-			talking && (self.messaging.push_to_talk_down(ctx) || self.hotkeys.push_to_talk_down());
+		let held = talking && self.messaging.push_to_talk_down(ctx);
 		let now = std::time::Instant::now();
 		let chords: Vec<_> = self
 			.messaging
@@ -6501,13 +5486,11 @@ impl eframe::App for Desktop {
 			.chords(model::KeybindAction::PushToTalk)
 			.cloned()
 			.collect();
-		let global = self.messaging.keybinds.global_enabled;
-		let rebound = std::mem::replace(&mut self.ptt_chords, (global, chords)) != self.ptt_chords;
+		let rebound = std::mem::replace(&mut self.ptt_chords, chords) != self.ptt_chords;
 		// Rebinding, or typing in the composer over a keyboard hold, cancels it; only a real
 		// release lingers. A mouse hold is not typing.
 		let mouse_hold = self
 			.ptt_chords
-			.1
 			.iter()
 			.any(|chord| model::keybinds::is_mouse_button(&chord.key));
 		let cancelled = rebound
@@ -6552,8 +5535,8 @@ impl eframe::App for Desktop {
 			self.messaging.notification_options,
 			ctx,
 		);
-		self.messaging.voice_ptm_active = self.state.voice.active.is_some()
-			&& (self.messaging.push_to_mute_down(ctx) || self.hotkeys.push_to_mute_down());
+		self.messaging.voice_ptm_active =
+			self.state.voice.active.is_some() && self.messaging.push_to_mute_down(ctx);
 		if self.state.auth == AuthState::Authenticated || self.state.demo {
 			self.poll_voice(ctx);
 		} else {
@@ -6581,15 +5564,12 @@ impl eframe::App for Desktop {
 			ctx.request_repaint_after(self.frame_period().unwrap_or(Duration::from_millis(16)) / 2);
 		}
 	}
-	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+	fn ui(
+		&mut self,
+		ui: &mut egui::Ui,
+		#[cfg_attr(not(target_os = "linux"), allow(unused_variables))] frame: &mut eframe::Frame,
+	) {
 		let ctx = ui.ctx().clone();
-		let title_bar_height = if self.login.is_some() {
-			platform::LOGIN_HEADER_HEIGHT
-		} else if self.state.user.is_some() {
-			ui::design::TITLE_BAR_HEIGHT
-		} else {
-			sign_in::SIGN_IN_HEADER_HEIGHT
-		};
 		self.tray_window.ui(&ctx);
 		// Change native hints before drawing, so the clear color and panel alpha
 		// agree for the whole frame. OS calls happen only when an effect changes.
@@ -6800,14 +5780,6 @@ impl eframe::App for Desktop {
 		};
 		self.messaging.downloads().active = self.downloads.is_active();
 		self.messaging.downloads().status = download_status;
-		if close_requested && self.extensions.cleanup_pending() {
-			self.extension_close_pending = true;
-			ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-		}
-		if self.extension_close_pending && !self.extensions.cleanup_pending() {
-			self.extension_close_pending = false;
-			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-		}
 		if close_requested {
 			self.downloads.cancel();
 		}
@@ -6877,7 +5849,6 @@ impl eframe::App for Desktop {
 					.any(|p| p.delivery != Delivery::Confirmed)
 				|| self.messaging.has_edit()
 				|| self.messaging.has_server_settings_changes()
-				|| self.messaging.extensions.theme_editor_dirty()
 				|| self.state.server_settings.pending
 				|| self.state.server_admin.pending
 				|| self.uploads.has_unsent()
@@ -6889,15 +5860,12 @@ impl eframe::App for Desktop {
 				|| self.cache_clears.pending()
 				|| (!self.fixture_only && self.app_settings.state.needs_attention())
 				|| (!self.fixture_only && self.reading.needs_attention())
-				|| (!self.fixture_only && self.game_activity.needs_attention())
 				|| (!self.fixture_only && self.tray_setting.needs_attention())
 				|| self.cache_error)
 		{
 			ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
 			self.confirming_close = true;
 		}
-		// The window size the interface layout shown this frame asks for.
-		let mut interface_size = None;
 		if self.login.is_some() {
 			let p = ui::design::palette(ui);
 			egui::Panel::top("login-header")
@@ -6912,7 +5880,6 @@ impl eframe::App for Desktop {
 				.show(ui, |ui| {
 					ui::design::window_drag(ui, ui.max_rect());
 					ui.horizontal_centered(|ui| {
-						ui.add_space(self.traffic_light_inset());
 						let (rect, _) =
 							ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
 						ui.painter().rect_filled(rect, 8, p.accent);
@@ -6989,8 +5956,6 @@ impl eframe::App for Desktop {
 				self.messaging.notification_sound_status = "Could not save device notification settings. Changes apply only until restart.";
 			}
 			let mut commands = self.messaging.show(ui, &mut self.state);
-			interface_size = self.messaging.plugin_interface_size();
-			self.extensions.cancel_stale_message_events(&self.state);
 			self.choose_interaction_files(&ctx);
 			if let Some(command) = self.captcha.sync(
 				&mut self.state,
@@ -6998,7 +5963,6 @@ impl eframe::App for Desktop {
 				&self.window,
 				&ctx,
 				!self.fixture_only && !self.confirming_close && !self.confirming_logout,
-				self.api_proxy.borrow().as_ref(),
 			) {
 				commands.push(command);
 			}
@@ -7474,22 +6438,6 @@ impl eframe::App for Desktop {
 		} else {
 			self.sign_in_screen(ui);
 		}
-		// A start screen's window size while it shows, otherwise the interface layout's.
-		let requested = self
-			.start_screen
-			.window()
-			.map(|window| (window.width, window.height))
-			.or_else(|| interface_size.map(|size| (size.width, size.height)))
-			.map(|(width, height)| {
-				winit::dpi::LogicalSize::new(u32::from(width), u32::from(height))
-			});
-		self.start_screen.retire();
-		self.plugin_size.sync(
-			&self.window,
-			requested,
-			&mut self.window_minimum,
-			self.app_settings.current.window_geometry,
-		);
 		// Outside the signed-in branch so leaving an account still restores the window mode.
 		let video = self.messaging.video().take_fullscreen_request();
 		let voice = self.messaging.take_voice_fullscreen_request();
@@ -7517,22 +6465,10 @@ impl eframe::App for Desktop {
 			self.window.set_decorations(self.messaging.hide_title_bar);
 			align_undecorated_surface(&self.window);
 		}
-		#[cfg(target_os = "macos")]
-		if let Err(error) =
-			platform::window::set_native_title_bar(&self.window, self.messaging.hide_title_bar)
-		{
-			self.messaging.hide_title_bar = false;
-			self.state.status = error;
-		}
-		if !self.messaging.hide_title_bar {
-			frame.set_traffic_lights_position(&ctx, egui::Rangef::new(0.0, title_bar_height), 12.0);
-		}
 		self.sync_customization(&ctx);
 		self.save_app_preferences();
-		self.messaging.updates_save_failed = self.app_settings.state.failed;
 		self.save_reading_preferences(&ctx);
 		self.sync_own_presence(&ctx);
-		self.sync_game_activity(&ctx);
 		let offline = self.fixture_only || self.state.demo;
 		self.game_mentions
 			.sync(&mut self.state, &self.runtime, &ctx, offline);
@@ -7622,14 +6558,8 @@ impl eframe::App for Desktop {
 			if let Some(note) = public_upload_note.as_deref() {
 				notes.push(note);
 			}
-			if self.messaging.extensions.theme_editor_dirty() {
-				notes.push("Unsaved theme changes will be discarded.");
-			}
 			if self.forgetting {
 				notes.push("Wait for saved-login removal to finish.");
-			}
-			if self.extensions.cleanup_pending() {
-				notes.push("Removing extension data before closing.");
 			}
 			if self.cache_clears.pending() {
 				notes.push(
@@ -7641,9 +6571,6 @@ impl eframe::App for Desktop {
 			}
 			if !self.fixture_only && self.reading.needs_attention() {
 				notes.push(self.reading.status());
-			}
-			if !self.fixture_only && self.game_activity.needs_attention() {
-				notes.push(self.game_activity.status());
 			}
 			if !self.fixture_only && self.tray_setting.needs_attention() {
 				notes.push(self.tray_setting.status());
@@ -7685,10 +6612,8 @@ impl eframe::App for Desktop {
 					}
 				}
 				Some(ui::dialog::Choice::Cancelled) => {
-					self.updater.cancel_restart();
 					self.confirming_close = false;
 					self.tray_window.cancel_quit();
-					self.extension_close_pending = false;
 					self.confirming_logout = false;
 					self.end_intent = SessionEnd::Logout;
 					self.download_close_pending = false;

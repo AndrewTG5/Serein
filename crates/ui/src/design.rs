@@ -389,17 +389,8 @@ pub fn builtin_colors(dark: bool, variant: Variant) -> Palette {
 	};
 	customize(palette, primary_color())
 }
-#[derive(Clone, Copy)]
-struct ExtensionPalette {
-	colors: [Option<Color32>; 18],
-	backdrop: Option<[Color32; 2]>,
-	background: Option<extensions::Background>,
-}
 thread_local! {
-	static EXTENSION_THEME: std::cell::Cell<Option<[ExtensionPalette; 2]>> = const { std::cell::Cell::new(None) };
-	static EXTENSION_STYLE: std::cell::Cell<extensions::ThemeStyle> = std::cell::Cell::new(extensions::ThemeStyle::default());
 	static WINDOW_EFFECTS: std::cell::Cell<(bool, u8, u8)> = const { std::cell::Cell::new((false, 15, 50)) };
-	static BACKGROUND_IMAGE: std::cell::RefCell<Option<(std::sync::Arc<egui::ColorImage>, egui::TextureHandle)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Transparency always covers every surface: rail, sidebars, headers, chat and composer.
@@ -411,163 +402,18 @@ pub fn default_window_effects() -> (bool, u8, u8) {
 	WINDOW_EFFECTS.get()
 }
 
-/// Relative glyph scale shared by standard icon controls. Custom paint/layout geometry is unchanged.
+/// Relative glyph scale shared by standard icon controls.
 pub fn icon_scale() -> f32 {
-	f32::from(EXTENSION_STYLE.get().icon_size.unwrap_or(20)) / 20.0
+	1.0
 }
 
 pub fn window_effects() -> (bool, u8, u8) {
-	let defaults = default_window_effects();
-	if !defaults.0 {
-		return defaults;
-	}
-	let style = EXTENSION_STYLE.get();
-	(
-		defaults.0 && style.transparency_blur.unwrap_or(true),
-		style.transparency.unwrap_or(defaults.1),
-		style.blur.unwrap_or(defaults.2),
-	)
-}
-const THEME_FIELDS: [&str; 18] = [
-	"base",
-	"sidebar",
-	"chat",
-	"raised",
-	"hover",
-	"selected",
-	"border",
-	"text_strong",
-	"text",
-	"muted",
-	"link",
-	"accent",
-	"accent_text",
-	"positive",
-	"warning",
-	"danger",
-	"mention_bg",
-	"mention_text",
-];
-fn extension_palette(theme: &extensions::ThemePalette) -> Option<ExtensionPalette> {
-	let color = |text: &str| {
-		extensions::parse_color(text)
-			.ok()
-			.map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a))
-	};
-	let mut colors = [None; 18];
-	for (name, value) in &theme.colors {
-		let index = THEME_FIELDS.iter().position(|field| *field == name)?;
-		colors[index] = Some(color(value)?);
-	}
-	let backdrop = match &theme.backdrop {
-		Some([a, b]) => Some([color(a)?, color(b)?]),
-		None => None,
-	};
-	Some(ExtensionPalette {
-		colors,
-		backdrop,
-		background: theme.background,
-	})
-}
-/// Install color and native control overrides; malformed themes reset to built-in appearance.
-/// Call [`apply`] after changing this value. No parsing or allocation runs while drawing.
-pub fn set_extension_theme(theme: Option<&extensions::Theme>) {
-	let theme = theme.filter(|theme| theme.validate().is_ok());
-	let palettes = theme.and_then(|theme| {
-		Some([
-			extension_palette(&theme.light)?,
-			extension_palette(&theme.dark)?,
-		])
-	});
-	EXTENSION_THEME.set(palettes);
-	EXTENSION_STYLE.set(theme.map_or_else(extensions::ThemeStyle::default, |theme| theme.style));
-	if theme.is_none() {
-		BACKGROUND_IMAGE.with(|image| *image.borrow_mut() = None);
-	}
+	default_window_effects()
 }
 
-/// Upload only a changed worker-decoded image; slider changes reuse the texture.
-pub fn set_background_image(ctx: &egui::Context, image: Option<std::sync::Arc<egui::ColorImage>>) {
-	BACKGROUND_IMAGE.with(|current| {
-		let mut current = current.borrow_mut();
-		if let Some(image) = image {
-			if image
-				.resolution()
-				.iter()
-				.any(|side| *side > ctx.input(|input| input.max_texture_side))
-			{
-				*current = None;
-				return;
-			}
-			if current
-				.as_ref()
-				.is_some_and(|(old, _)| std::sync::Arc::ptr_eq(old, &image))
-			{
-				return;
-			}
-			let texture = ctx.load_texture(
-				"theme-background",
-				image.clone(),
-				egui::TextureOptions::LINEAR,
-			);
-			*current = Some((image, texture));
-		} else {
-			*current = None;
-		}
-	});
-}
-
-pub fn has_window_background(ui: &egui::Ui) -> bool {
-	BACKGROUND_IMAGE.with(|image| image.borrow().is_some())
-		&& EXTENSION_THEME.get().is_some_and(|palettes| {
-			palettes[usize::from(ui.visuals().dark_mode)]
-				.background
-				.unwrap_or_default()
-				.target == extensions::BackgroundTarget::Window
-		})
-}
-
-#[derive(Clone, Copy)]
-pub enum ImageSection {
-	TopBar,
-	ServerList,
-	ChannelList,
-	MessageList,
-	MemberList,
-	Composer,
-}
-
-/// Cover one window image with a section surface. Only the surface changes opacity.
-pub fn section_surface(ui: &egui::Ui, color: Color32, section: ImageSection) -> Color32 {
-	let (enabled, transparency, _) = window_effects();
-	if !has_window_background(ui) {
-		return color;
-	}
-	let Some(sections) = EXTENSION_THEME.get().and_then(|palettes| {
-		palettes[usize::from(ui.visuals().dark_mode)]
-			.background?
-			.sections
-	}) else {
-		return color;
-	};
-	let mut opacity = match section {
-		ImageSection::TopBar => sections.top_bar,
-		ImageSection::ServerList => sections.server_list,
-		ImageSection::ChannelList => sections.channel_list,
-		ImageSection::MessageList => sections.message_list,
-		ImageSection::MemberList => sections.member_list,
-		ImageSection::Composer => sections.composer,
-	};
-	if enabled {
-		opacity = (u16::from(opacity) * u16::from(100 - transparency) / 100) as u8;
-	}
-	let [r, g, b, _] = color.to_srgba_unmultiplied();
-	Color32::from_rgba_unmultiplied(r, g, b, (u16::from(opacity) * 255 / 100) as u8)
-}
-
-/// Opacity of the conversation surface; below 255 the desktop or an image shows through.
+/// Opacity of the conversation surface; below 255 the desktop shows through.
 pub fn chat_alpha(ui: &egui::Ui) -> u8 {
-	section_surface(ui, window_palette(ui).chat, ImageSection::MessageList).a()
+	window_palette(ui).chat.a()
 }
 
 /// Message cards sit on an already-painted chat surface. Opaque chat lifts the card a step
@@ -673,9 +519,9 @@ pub fn glass_frame(ui: &egui::Ui, color: Color32, margin: egui::Margin) -> egui:
 /// Whether every chrome section must paint only its own surface. Translucent coats stack, so
 /// under a window image or desktop transparency no shared column fill may sit beneath them;
 /// otherwise the title bar, rail and account strip would each show a different opacity.
-pub fn layered_sections(ui: &egui::Ui) -> bool {
+pub fn layered_sections(_ui: &egui::Ui) -> bool {
 	let (enabled, transparency, _) = window_effects();
-	has_window_background(ui) || (enabled && transparency > 0)
+	enabled && transparency > 0
 }
 
 /// Fill the notches outside a rounded corner at `corner`, for surfaces that cannot paint a
@@ -709,138 +555,12 @@ pub fn account_card_surface(ui: &egui::Ui) -> (Color32, Stroke) {
 	}
 }
 
-pub fn has_section_background(ui: &egui::Ui) -> bool {
-	has_window_background(ui)
-		&& EXTENSION_THEME.get().is_some_and(|palettes| {
-			palettes[usize::from(ui.visuals().dark_mode)]
-				.background
-				.is_some_and(|background| background.sections.is_some())
-		})
-}
-
-/// Keep large hover rows translucent over a shared background image.
-pub fn row_highlight(ui: &egui::Ui, color: Color32, strength: f32) -> Color32 {
-	if has_section_background(ui) {
-		let [r, g, b, _] = color.to_srgba_unmultiplied();
-		Color32::from_rgba_unmultiplied(r, g, b, 48)
-	} else {
-		color.gamma_multiply(strength)
-	}
-}
-
-/// A message-area image sits above the chat surface and below message content.
-pub fn paint_chat_background(ui: &egui::Ui, rect: egui::Rect) {
-	let background = EXTENSION_THEME
-		.get()
-		.and_then(|palettes| palettes[usize::from(ui.visuals().dark_mode)].background)
-		.unwrap_or_default();
-	if background.target != extensions::BackgroundTarget::Chat {
-		return;
-	}
-	BACKGROUND_IMAGE.with(|image| {
-		if let Some((_, texture)) = image.borrow().as_ref() {
-			paint_background_image(
-				ui.painter(),
-				rect,
-				texture,
-				translucent_background(background),
-			);
-		}
-	});
-}
-
-// Only app backgrounds follow desktop transparency; editor thumbnails stay unchanged.
-fn translucent_background(mut background: extensions::Background) -> extensions::Background {
-	let (enabled, transparency, _) = window_effects();
-	if enabled {
-		background.opacity =
-			(u16::from(background.opacity) * u16::from(100 - transparency) / 100) as u8;
-	}
-	background
-}
-
-/// Draw a centered static image without changing its aspect ratio.
-pub fn paint_background_image(
-	painter: &egui::Painter,
-	rect: egui::Rect,
-	texture: &egui::TextureHandle,
-	background: extensions::Background,
-) {
-	if rect.width() <= 0.0 || rect.height() <= 0.0 || background.opacity == 0 {
-		return;
-	}
-	let size = texture.resolution_vec2();
-	let ratio = rect.size() / size;
-	let scale = match background.fit {
-		extensions::BackgroundFit::Cover => ratio.x.max(ratio.y),
-		extensions::BackgroundFit::Contain => ratio.x.min(ratio.y),
-	};
-	let image_rect = egui::Rect::from_center_size(rect.center(), size * scale);
-	painter
-		.with_clip_rect(rect.intersect(painter.clip_rect()))
-		.image(
-			texture.id(),
-			image_rect,
-			egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-			Color32::from_white_alpha((u16::from(background.opacity) * 255 / 100) as u8),
-		);
-}
-fn recolor(mut palette: Palette, theme: ExtensionPalette) -> Palette {
-	for (destination, color) in [
-		&mut palette.base,
-		&mut palette.sidebar,
-		&mut palette.chat,
-		&mut palette.raised,
-		&mut palette.hover,
-		&mut palette.selected,
-		&mut palette.border,
-		&mut palette.text_strong,
-		&mut palette.text,
-		&mut palette.muted,
-		&mut palette.link,
-		&mut palette.accent,
-		&mut palette.accent_text,
-		&mut palette.positive,
-		&mut palette.warning,
-		&mut palette.danger,
-		&mut palette.mention_bg,
-		&mut palette.mention_text,
-	]
-	.into_iter()
-	.zip(theme.colors)
-	{
-		if let Some(color) = color {
-			*destination = color;
-		}
-	}
-	palette.backdrop = theme.backdrop;
-	palette.canvas = palette.chat;
-	palette.surface = palette.sidebar;
-	palette
-}
-/// Index of `accent` in [`THEME_FIELDS`].
-const ACCENT_FIELD: usize = 11;
-/// Whether the active community theme brings its own accent for this mode. Such a theme
-/// replaces the user's primary colour instead of being tinted by it.
-pub fn theme_sets_accent(dark: bool) -> bool {
-	EXTENSION_THEME
-		.get()
-		.is_some_and(|palettes| palettes[usize::from(dark)].colors[ACCENT_FIELD].is_some())
+pub fn row_highlight(_ui: &egui::Ui, color: Color32, strength: f32) -> Color32 {
+	color.gamma_multiply(strength)
 }
 /// Resolve theme and accent colors before applying desktop opacity.
 fn resolved_colors(dark: bool, variant: Variant) -> Palette {
-	let mut palette = builtin_colors(dark, variant);
-	let mut themed_accent = false;
-	if let Some(palettes) = EXTENSION_THEME.get() {
-		let theme = palettes[usize::from(dark)];
-		themed_accent = theme.colors[ACCENT_FIELD].is_some();
-		palette = recolor(palette, theme);
-	}
-	if themed_accent {
-		palette
-	} else {
-		customize(palette, primary_color())
-	}
+	customize(builtin_colors(dark, variant), primary_color())
 }
 pub fn colors(dark: bool, variant: Variant) -> Palette {
 	let mut palette = resolved_colors(dark, variant);
@@ -892,21 +612,6 @@ fn readable_tint(base: Color32, background: Color32) -> Color32 {
 		dark
 	}
 }
-pub(crate) fn theme_preview_palette(ui: &egui::Ui, theme: &extensions::Theme) -> Palette {
-	let base = builtin_colors(ui.visuals().dark_mode, variant());
-	let theme = if ui.visuals().dark_mode {
-		&theme.dark
-	} else {
-		&theme.light
-	};
-	match extension_palette(theme) {
-		Some(overrides) if overrides.colors[ACCENT_FIELD].is_some() => {
-			opaque_surfaces(recolor(base, overrides))
-		}
-		Some(overrides) => opaque_surfaces(customize(recolor(base, overrides), primary_color())),
-		None => opaque_surfaces(customize(base, primary_color())),
-	}
-}
 pub fn palette(ui: &egui::Ui) -> Palette {
 	control_colors(ui.visuals().dark_mode, variant())
 }
@@ -946,18 +651,9 @@ fn opaque_surfaces(mut palette: Palette) -> Palette {
 pub fn paint_backdrop(ctx: &egui::Context) {
 	let dark = ctx.theme() == egui::Theme::Dark;
 	let palette = colors(dark, variant());
-	let has_image = BACKGROUND_IMAGE.with(|image| image.borrow().is_some());
-	if palette.backdrop.is_none() && !has_image {
+	let Some([top, bottom]) = palette.backdrop else {
 		return;
-	}
-	let [top, bottom] = palette.backdrop.unwrap_or_else(|| {
-		let (enabled, transparency, _) = window_effects();
-		let mut base = resolved_colors(dark, variant()).base.to_opaque();
-		if enabled {
-			base = base.gamma_multiply(f32::from(100 - transparency) / 100.0);
-		}
-		[base; 2]
-	});
+	};
 	let rect = ctx.content_rect();
 	let mut mesh = egui::Mesh::default();
 	let mid = Color32::from_rgba_premultiplied(
@@ -974,23 +670,6 @@ pub fn paint_backdrop(ctx: &egui::Context) {
 	mesh.add_triangle(0, 2, 3);
 	ctx.layer_painter(egui::LayerId::background())
 		.add(egui::Shape::mesh(mesh));
-	BACKGROUND_IMAGE.with(|image| {
-		if let Some((_, texture)) = image.borrow().as_ref() {
-			let background = EXTENSION_THEME
-				.get()
-				.and_then(|palettes| palettes[usize::from(dark)].background)
-				.unwrap_or_default();
-			if background.target != extensions::BackgroundTarget::Window {
-				return;
-			}
-			paint_background_image(
-				&ctx.layer_painter(egui::LayerId::background()),
-				rect,
-				texture,
-				translucent_background(background),
-			);
-		}
-	});
 }
 
 pub const SEMIBOLD: &str = "semibold";
@@ -1106,43 +785,29 @@ pub fn apply(ctx: &egui::Context) {
 	ctx.add_plugin(ClickableCursor);
 	crate::select::install(ctx);
 	let variant = variant();
-	let metrics = EXTENSION_STYLE.get();
-	let item_spacing = metrics.item_spacing.unwrap_or([8, 8]);
-	let button_padding = metrics.button_padding.unwrap_or([12, 6]);
 	for theme in [egui::Theme::Dark, egui::Theme::Light] {
 		let p = control_colors(theme == egui::Theme::Dark, variant);
 		let mut style = (*ctx.style_of(theme)).clone();
 		style.text_styles.insert(
 			egui::TextStyle::Heading,
-			FontId::new(
-				f32::from(metrics.heading_size.unwrap_or(20)),
-				semibold_family(ctx),
-			),
+			FontId::new(20.0, semibold_family(ctx)),
 		);
-		style.text_styles.insert(
-			egui::TextStyle::Body,
-			FontId::proportional(f32::from(metrics.body_size.unwrap_or(15))),
-		);
+		style
+			.text_styles
+			.insert(egui::TextStyle::Body, FontId::proportional(15.0));
 		style.text_styles.insert(
 			egui::TextStyle::Button,
-			FontId::new(
-				f32::from(metrics.button_size.unwrap_or(14)),
-				medium_family(ctx),
-			),
+			FontId::new(14.0, medium_family(ctx)),
 		);
-		style.text_styles.insert(
-			egui::TextStyle::Small,
-			FontId::proportional(f32::from(metrics.small_size.unwrap_or(12))),
-		);
-		style.text_styles.insert(
-			egui::TextStyle::Monospace,
-			FontId::monospace(f32::from(metrics.monospace_size.unwrap_or(14))),
-		);
-		style.spacing.item_spacing =
-			egui::vec2(f32::from(item_spacing[0]), f32::from(item_spacing[1]));
-		style.spacing.button_padding =
-			egui::vec2(f32::from(button_padding[0]), f32::from(button_padding[1]));
-		style.spacing.interact_size.y = f32::from(metrics.control_height.unwrap_or(32));
+		style
+			.text_styles
+			.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+		style
+			.text_styles
+			.insert(egui::TextStyle::Monospace, FontId::monospace(14.0));
+		style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+		style.spacing.button_padding = egui::vec2(12.0, 6.0);
+		style.spacing.interact_size.y = 32.0;
 		style.spacing.menu_margin = egui::Margin::same(8);
 		style.visuals.panel_fill = p.chat;
 		style.visuals.text_options.font_hinting = false;
@@ -1154,8 +819,8 @@ pub fn apply(ctx: &egui::Context) {
 		};
 		style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
 		style.visuals.window_fill = p.raised.to_opaque();
-		style.visuals.window_corner_radius = metrics.window_radius.unwrap_or(12).into();
-		style.visuals.menu_corner_radius = metrics.menu_radius.unwrap_or(12).into();
+		style.visuals.window_corner_radius = 12.into();
+		style.visuals.menu_corner_radius = 12.into();
 		style.visuals.window_stroke = Stroke::new(1.0, p.border);
 		style.visuals.window_shadow = egui::epaint::Shadow {
 			offset: [0, 8],
@@ -1187,7 +852,7 @@ pub fn apply(ctx: &egui::Context) {
 			&mut style.visuals.widgets.active,
 			&mut style.visuals.widgets.open,
 		] {
-			widget.corner_radius = metrics.widget_radius.unwrap_or(8).into();
+			widget.corner_radius = 8.into();
 			widget.fg_stroke = Stroke::new(1.0, p.text);
 			widget.bg_stroke = Stroke::NONE;
 			widget.expansion = 0.0;
@@ -1218,8 +883,6 @@ pub fn apply(ctx: &egui::Context) {
 }
 /// Height of the messaging window's custom title strip, in egui points.
 pub const TITLE_BAR_HEIGHT: f32 = 36.0;
-/// Space reserved at the left of window strips for macOS traffic lights.
-pub const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 72.0 } else { 0.0 };
 
 /// Width of the Windows caption buttons drawn by [`window_controls`]; zero elsewhere.
 pub const WINDOW_CONTROLS_WIDTH: f32 = if cfg!(target_os = "windows") {
@@ -2069,25 +1732,6 @@ mod tests {
 		let mut custom = builtin_colors(true, Variant::Standard);
 		custom.danger = rgb(0x00ff00);
 		assert_eq!(custom.badge_fill(), custom.danger);
-	}
-
-	#[test]
-	fn compositing_surfaces_preserves_custom_border_alpha() {
-		let authored = extensions::ThemePalette {
-			colors: [
-				("base".into(), "#0c3658".into()),
-				("raised".into(), "#762438".into()),
-				("border".into(), "#ffffff60".into()),
-			]
-			.into(),
-			..Default::default()
-		};
-		let themed = recolor(
-			builtin_colors(true, Variant::Ember),
-			extension_palette(&authored).unwrap(),
-		);
-		let border = themed.border;
-		assert_eq!(opaque_surfaces(themed).border, border);
 	}
 
 	#[test]
@@ -3537,32 +3181,4 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 		lerp(a.b(), b.b()),
 		lerp(a.a(), b.a()),
 	)
-}
-
-#[cfg(test)]
-mod sign_in_widget_tests {
-	use super::*;
-	#[test]
-	fn custom_themes_follow_the_resolved_system_appearance() {
-		let mut theme = extensions::Theme::default();
-		theme.light.colors.insert("chat".into(), "#fafaf0".into());
-		theme.dark.colors.insert("chat".into(), "#101820".into());
-		set_extension_theme(Some(&theme));
-		let ctx = egui::Context::default();
-		apply(&ctx);
-		ctx.set_theme(egui::ThemePreference::System);
-		for (detected, chat) in [
-			(egui::Theme::Light, rgb(0xfafaf0)),
-			(egui::Theme::Dark, rgb(0x101820)),
-		] {
-			// Wayland and X11 report no system theme; the desktop's detected preference lands here.
-			ctx.options_mut(|options| options.fallback_theme = detected);
-			ctx.run_ui(egui::RawInput::default(), |ui| {
-				assert_eq!(ui.ctx().theme(), detected);
-				assert_eq!(palette(ui).chat, chat);
-			})
-			.drop_without_applying_deltas();
-		}
-		set_extension_theme(None);
-	}
 }
