@@ -15,6 +15,7 @@ pub struct ReadingPreferences {
 	pub animate_gifs: bool,
 	pub smooth_scrolling: bool,
 	pub scroll_speed_percent: u16,
+	pub trackpad_scroll_speed_percent: u16,
 	pub hide_media_links: bool,
 	pub confirm_external_links: bool,
 }
@@ -31,6 +32,7 @@ impl Default for ReadingPreferences {
 			animate_gifs: true,
 			smooth_scrolling: true,
 			scroll_speed_percent: 100,
+			trackpad_scroll_speed_percent: 100,
 			hide_media_links: true,
 			confirm_external_links: true,
 		}
@@ -50,6 +52,7 @@ impl ReadingPreferences {
 		(50..=150).contains(&self.zoom_percent)
 			&& (190..=360).contains(&self.sidebar_width)
 			&& (25..=300).contains(&self.scroll_speed_percent)
+			&& (25..=500).contains(&self.trackpad_scroll_speed_percent)
 			&& usize::from(self.double_click_reaction) < Self::DOUBLE_CLICK_REACTIONS.len()
 	}
 }
@@ -78,6 +81,7 @@ mod tests {
 						animate_gifs: false,
 						smooth_scrolling: true,
 						scroll_speed_percent: 100,
+						trackpad_scroll_speed_percent: 100,
 						hide_media_links: true,
 						confirm_external_links: true,
 					};
@@ -87,6 +91,20 @@ mod tests {
 							&& matches!(sidebar_width, 190 | 360)
 					);
 				}
+			}
+		}
+		for scroll_speed_percent in [24, 25, 300, 301] {
+			for trackpad_scroll_speed_percent in [24, 25, 500, 501] {
+				let preferences = ReadingPreferences {
+					scroll_speed_percent,
+					trackpad_scroll_speed_percent,
+					..defaults
+				};
+				assert_eq!(
+					preferences.is_valid(),
+					(25..=300).contains(&scroll_speed_percent)
+						&& (25..=500).contains(&trackpad_scroll_speed_percent)
+				);
 			}
 		}
 	}

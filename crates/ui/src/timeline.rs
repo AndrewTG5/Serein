@@ -9432,10 +9432,11 @@ mod tests {
 			// Small point deltas bypass wheel smoothing; each presented frame must move
 			// the same message by four points, including frames that discover new rows.
 			for (delta, frames) in [(4.0, 120), (-4.0, 240), (0.0, 4)] {
-				let mut previous = frame(&mut view, delta);
+				let point_delta = delta / crate::scroll::TRACKPAD_BASE_SCALE;
+				let mut previous = frame(&mut view, point_delta);
 				let mut comparisons = 0;
 				for _ in 0..frames {
-					let current = frame(&mut view, delta);
+					let current = frame(&mut view, point_delta);
 					for (text, y) in &current {
 						if (50.0..500.0).contains(y)
 							&& let Some(before) = previous.get(text)

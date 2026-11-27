@@ -85,8 +85,10 @@ a quick read of the code would not. Prefer extending an existing test over addin
 This fork builds **only** on this Arch Linux machine for exactly two machines:
 
 1. **Linux target:** Intel Core Ultra 7 258V (Lunar Lake) on Arch Linux, **KDE Plasma on Wayland only**.
+   Linux builds must always use `march=lunarlake` (`-C target-cpu=lunarlake` / `-march=lunarlake`).
 2. **Windows target:** AMD Ryzen 9 9950X3D + NVIDIA RTX 5070 Ti on **Windows 11 x86_64**, cross-compiled
-   from Arch Linux using **`x86_64-pc-windows-gnu` (mingw-w64)**.
+   from Arch Linux using **`x86_64-pc-windows-gnu` (mingw-w64)**. Windows builds must always use
+   `march=znver5` (`-C target-cpu=znver5` / `-march=znver5`).
 
 When merging upstream, maintain these intentional fork decisions:
 
@@ -145,6 +147,19 @@ When merging upstream, maintain these intentional fork decisions:
     `ext-idle-notify-v1`), and freedesktop portals (`ScreenCast`, `Settings`, `Inhibit`).
   - Flatpak/AppImage/Snap runtime checks (`FLATPAK_ID`, `ensure_webkit_locale`, Flatpak KWin/tray/audio
     branches) are removed.
+- **Separate Linux Wayland trackpad scrolling & coasting:** In `crates/ui/src/scroll.rs`
+  (`apply_preferences`, without modifying `vendor/egui`), `MouseWheelUnit::Point` (Wayland
+  trackpad) and `MouseWheelUnit::Line`/`Page` (mouse wheel) use independent pipelines: trackpads
+  apply `TRACKPAD_BASE_SCALE` (`4.0` on Linux, `1.0` on Windows) plus
+  `ReadingPreferences::trackpad_scroll_speed_percent` (`25..=500%`, default `100%`), preserve
+  `TouchPhase::Start`/`End` deltas, track 1:1 with zero added lag while fingers are down, and
+  synthesize client-side inertial coasting on lift when `smooth_scrolling` is enabled.
+  `trackpad_scroll_speed_percent` is persisted in SQLite (`local-store`) via a
+  `pragma_table_info('reading_preferences')` `ALTER TABLE` check without bumping `NATIVE_SCHEMA`,
+  and is exposed as a Linux-only slider under Settings -> Chat -> Scrolling alongside Mouse wheel speed.
+  **Upstream merge note:** Upstream may implement a similar scrolling/trackpad feature; when merging
+  upstream scrolling changes, present the differences between the upstream version and our fork version
+  to the user as a question on which one to keep rather than silently choosing one.
 - **Windows = Windows 11 x64 (`x86_64-pc-windows-gnu`) portable package:**
   - Cross-compiled via `mingw-w64` (`x86_64-w64-mingw32-gcc` / `g++` / `ar` / `windres`) with static
     MinGW C++/GCC/winpthread runtime linking (`-static-libgcc`, `-static-libstdc++`, `-Wl,-Bstatic -lwinpthread`,
@@ -156,8 +171,13 @@ When merging upstream, maintain these intentional fork decisions:
   - Windows 10 (<20348) multi-lane per-app WASAPI audio fallback (`RtlGetVersion` / `#[link(name = "ntdll")]`)
     and Windows ARM64 (`boringssl-arm64-msvc.cmake`) are removed. Always use Win11
     `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` for display share audio.
-  - Keep Windows DX12 default, `gsync.rs` (`nvapi64.dll` G-SYNC detection), WGC screen capture,
-    Media Foundation hardware video encode/decode, and `timer.rs`.
+  - Keep Windows DX12 default, WGC screen capture, Media Foundation hardware video encode/decode,
+    and `timer.rs`.
+- **No steady refresh rate / G-SYNC detection:** `platform::gsync` (`nvapi64.dll` VRR detection),
+  `AppPreferences::{steady_refresh_rate, steady_refresh_prompted}`, `MessagingUi::show_steady_refresh_prompt`,
+  the General -> Graphics `Steady refresh rate` toggle, continuous VRR repaint loop, and
+  `--demo-steady-refresh` / `--demo-gsync-prompt` flags are removed. Keep `monitor_period` /
+  `frame_period()` for normal animation and drag cadence.
 - **Deleted upstream CI & non-target packaging:** `.github/workflows/`, `.github/release/`,
   `packaging/{macos,appimage,flatpak,nix,repositories,aur}`, `Casks/`, `flake.nix`, `flake.lock`,
   `.alejandra.toml`, `packaging/linux/install-build-deps.sh`, deb/rpm support in `packaging/linux/package.py`,

@@ -2,10 +2,16 @@
 xtask = "run -p xtask --"
 replay = "run --release -p replay-bench --"
 
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+	"-C", "target-cpu=lunarlake",
+]
+
 [target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-gcc"
 ar = "x86_64-w64-mingw32-ar"
 rustflags = [
+	"-C", "target-cpu=znver5",
 	"-C", "link-arg=-static-libgcc",
 	"-C", "link-arg=-static-libstdc++",
 	"-C", "link-arg=-Wl,-Bstatic",
@@ -14,6 +20,10 @@ rustflags = [
 ]
 
 [env]
+CFLAGS_x86_64_unknown_linux_gnu = "-march=lunarlake"
+CXXFLAGS_x86_64_unknown_linux_gnu = "-march=lunarlake"
+CFLAGS_x86_64_pc_windows_gnu = "-march=znver5"
+CXXFLAGS_x86_64_pc_windows_gnu = "-march=znver5"
 # The local store uses plain tables only; drop libsqlite3-sys' default full-text, R-tree,
 # dbstat, soundex and STAT4 extensions from the bundled SQLite.
 LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_STAT4 -USQLITE_SOUNDEX"

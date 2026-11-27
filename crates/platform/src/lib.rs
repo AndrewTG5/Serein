@@ -3,7 +3,6 @@ pub mod audio;
 pub mod badge;
 pub mod captcha;
 pub mod compositor;
-pub mod gsync;
 pub mod heic;
 pub mod idle;
 mod login_keyring;

@@ -1301,6 +1301,7 @@ pub fn viewer(
 					i.smooth_scroll_delta = egui::Vec2::ZERO;
 					factor
 				});
+				crate::scroll::cancel_inertia(ui.ctx());
 				if factor != 1.0 {
 					let next = framing.scroll(zoom, factor);
 					pan = rezoom(pan, pointer, zoom, next);

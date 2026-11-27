@@ -1,30 +1,85 @@
 use crate::design;
 use egui::{AsIdSalt, IdSalt, Pos2, Rect, ScrollArea, Shape, Stroke, pos2};
 
+/// Base multiplier normalizing Wayland compositor trackpad points to mouse-wheel scale.
+pub const TRACKPAD_BASE_SCALE: f32 = if cfg!(target_os = "linux") { 4.0 } else { 1.0 };
+
+const SCROLL_STATE_KEY: &str = "serein-scroll-state";
+const COAST_TAU: f32 = 0.28;
+const COAST_MIN_LAUNCH_SPEED: f32 = 160.0;
+const COAST_STOP_SPEED: f32 = 20.0;
+const COAST_MAX_SPEED: f32 = 18_000.0;
+const COAST_STALE_SECS: f64 = 0.08;
+
+#[derive(Clone, Copy)]
+struct ScrollState {
+	wheel_pending: egui::Vec2,
+	trackpad_velocity: egui::Vec2,
+	last_trackpad_time: f64,
+	coast_velocity: egui::Vec2,
+}
+
+impl Default for ScrollState {
+	fn default() -> Self {
+		Self {
+			wheel_pending: egui::Vec2::ZERO,
+			trackpad_velocity: egui::Vec2::ZERO,
+			last_trackpad_time: f64::NEG_INFINITY,
+			coast_velocity: egui::Vec2::ZERO,
+		}
+	}
+}
+
+fn clamp_vec_len(v: egui::Vec2, max: f32) -> egui::Vec2 {
+	let len = v.length();
+	if len > max && len > 0.0 {
+		v * (max / len)
+	} else {
+		v
+	}
+}
+
+/// Immediately stops any active trackpad inertial coasting (e.g. when a zoom control consumes the delta).
+pub(crate) fn cancel_inertia(ctx: &egui::Context) {
+	let id = egui::Id::unique(SCROLL_STATE_KEY);
+	ctx.data_mut(|data| {
+		if let Some(mut state) = data.get_temp::<ScrollState>(id) {
+			state.trackpad_velocity = egui::Vec2::ZERO;
+			state.coast_velocity = egui::Vec2::ZERO;
+			data.insert_temp(id, state);
+		}
+	});
+}
+
 /// Apply once before rendering the app's scroll areas. Zoom gestures remain unchanged.
+///
+/// Mouse wheel events (`Line`/`Page`) and Wayland trackpad events (`Point`) are processed
+/// separately: mouse wheels use `scroll_speed_percent` with optional smoothing, while trackpads
+/// track 1:1 with zero added lag (preserving `Start`/`End` frame deltas) and launch client-side
+/// inertial coasting on flick release when `smooth_scrolling` is enabled.
 pub fn apply_preferences(ctx: &egui::Context, preferences: model::ReadingPreferences) {
 	if !preferences.is_valid() {
 		return;
 	}
 	let options = ctx.options(|options| options.input_options);
-	ctx.input_mut(|input| {
-		let delta = if preferences.smooth_scrolling {
-			input.smooth_scroll_delta()
-		} else {
-			instant_wheel_delta(&input.raw.events, options, input.viewport_rect().height())
-		};
-		input.smooth_scroll_delta = delta * (f32::from(preferences.scroll_speed_percent) / 100.0);
-	});
-}
+	let id = egui::Id::unique(SCROLL_STATE_KEY);
+	let mut state = ctx
+		.data_mut(|data| data.get_temp::<ScrollState>(id))
+		.unwrap_or_default();
+	let mut request_repaint = false;
 
-pub(super) fn instant_wheel_delta(
-	events: &[egui::Event],
-	options: egui::InputOptions,
-	page_height: f32,
-) -> egui::Vec2 {
-	events
-		.iter()
-		.filter_map(|event| {
+	ctx.input_mut(|input| {
+		let now = input.time;
+		let dt = input.stable_dt.clamp(1.0 / 240.0, 0.05);
+		let page_height = input.viewport_rect().height();
+
+		let mut wheel_raw = egui::Vec2::ZERO;
+		let mut trackpad_raw = egui::Vec2::ZERO;
+		let mut saw_trackpad_active = false;
+		let mut saw_trackpad_end = false;
+		let mut saw_trackpad_cancel = false;
+
+		for event in &input.raw.events {
 			let egui::Event::MouseWheel {
 				unit,
 				delta,
@@ -33,12 +88,12 @@ pub(super) fn instant_wheel_delta(
 				..
 			} = event
 			else {
-				return None;
+				continue;
 			};
-			if *phase != egui::TouchPhase::Move || modifiers.matches_any(options.zoom_modifier) {
-				return None;
+			if modifiers.matches_any(options.zoom_modifier) {
+				continue;
 			}
-			let mut delta = match unit {
+			let mut adjusted = match unit {
 				egui::MouseWheelUnit::Point => *delta,
 				egui::MouseWheelUnit::Line => options.line_scroll_speed * *delta,
 				egui::MouseWheelUnit::Page => page_height * *delta,
@@ -46,14 +101,127 @@ pub(super) fn instant_wheel_delta(
 			let horizontal = modifiers.matches_any(options.horizontal_scroll_modifier);
 			let vertical = modifiers.matches_any(options.vertical_scroll_modifier);
 			if horizontal && !vertical {
-				delta = egui::vec2(delta.x + delta.y, 0.0);
+				adjusted = egui::vec2(adjusted.x + adjusted.y, 0.0);
+			} else if !horizontal && vertical {
+				adjusted = egui::vec2(0.0, adjusted.x + adjusted.y);
 			}
-			if !horizontal && vertical {
-				delta = egui::vec2(0.0, delta.x + delta.y);
+
+			match unit {
+				egui::MouseWheelUnit::Point => match phase {
+					egui::TouchPhase::Start | egui::TouchPhase::Move => {
+						saw_trackpad_active = true;
+						trackpad_raw += adjusted;
+					}
+					egui::TouchPhase::End => {
+						saw_trackpad_end = true;
+						trackpad_raw += adjusted;
+					}
+					egui::TouchPhase::Cancel => {
+						saw_trackpad_cancel = true;
+					}
+				},
+				egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+					if matches!(phase, egui::TouchPhase::Start | egui::TouchPhase::Move) {
+						wheel_raw += adjusted;
+					}
+				}
 			}
-			Some(delta)
-		})
-		.fold(egui::Vec2::ZERO, |total, delta| total + delta)
+		}
+
+		let wheel_scale = f32::from(preferences.scroll_speed_percent) / 100.0;
+		let wheel_scaled = wheel_raw * wheel_scale;
+		let wheel_out = if !preferences.smooth_scrolling {
+			state.wheel_pending = egui::Vec2::ZERO;
+			wheel_scaled
+		} else {
+			state.wheel_pending += wheel_scaled;
+			let t = egui::emath::exponential_smooth_factor(0.90, 0.1, dt);
+			let mut out = egui::Vec2::ZERO;
+			for d in 0..2 {
+				if state.wheel_pending[d].abs() < 1.0 {
+					out[d] = state.wheel_pending[d];
+					state.wheel_pending[d] = 0.0;
+				} else {
+					let applied = t * state.wheel_pending[d];
+					out[d] = applied;
+					state.wheel_pending[d] -= applied;
+				}
+			}
+			if state.wheel_pending != egui::Vec2::ZERO {
+				request_repaint = true;
+			}
+			out
+		};
+
+		let trackpad_scale =
+			TRACKPAD_BASE_SCALE * (f32::from(preferences.trackpad_scroll_speed_percent) / 100.0);
+		let trackpad_scaled = trackpad_raw * trackpad_scale;
+		let interrupt = !input.focused
+			|| input.pointer.any_pressed()
+			|| input.key_pressed(egui::Key::Escape)
+			|| wheel_raw != egui::Vec2::ZERO
+			|| input.zoom_delta() != 1.0
+			|| !preferences.smooth_scrolling
+			|| saw_trackpad_cancel;
+		if interrupt {
+			state.coast_velocity = egui::Vec2::ZERO;
+			if saw_trackpad_cancel || !preferences.smooth_scrolling {
+				state.trackpad_velocity = egui::Vec2::ZERO;
+			}
+		}
+
+		let mut trackpad_out = egui::Vec2::ZERO;
+		if saw_trackpad_active {
+			state.coast_velocity = egui::Vec2::ZERO;
+			trackpad_out += trackpad_scaled;
+			if trackpad_scaled != egui::Vec2::ZERO {
+				let elapsed = now - state.last_trackpad_time;
+				let sample_dt = if elapsed > 0.0 && elapsed <= COAST_STALE_SECS {
+					(elapsed as f32).clamp(1.0 / 240.0, 0.05)
+				} else {
+					state.trackpad_velocity = egui::Vec2::ZERO;
+					dt
+				};
+				let instant = clamp_vec_len(trackpad_scaled / sample_dt, COAST_MAX_SPEED);
+				state.trackpad_velocity = if state.trackpad_velocity == egui::Vec2::ZERO {
+					instant
+				} else {
+					state.trackpad_velocity * 0.45 + instant * 0.55
+				};
+				state.last_trackpad_time = now;
+			}
+		}
+		if saw_trackpad_end {
+			if !saw_trackpad_active && trackpad_scaled != egui::Vec2::ZERO {
+				trackpad_out += trackpad_scaled;
+			}
+			if preferences.smooth_scrolling
+				&& !interrupt
+				&& (now - state.last_trackpad_time) <= COAST_STALE_SECS
+				&& state.trackpad_velocity.length() >= COAST_MIN_LAUNCH_SPEED
+			{
+				state.coast_velocity = clamp_vec_len(state.trackpad_velocity, COAST_MAX_SPEED);
+				request_repaint = true;
+			}
+			state.trackpad_velocity = egui::Vec2::ZERO;
+		} else if !saw_trackpad_active && state.coast_velocity != egui::Vec2::ZERO {
+			let decay = (-dt / COAST_TAU).exp();
+			trackpad_out += state.coast_velocity * COAST_TAU * (1.0 - decay);
+			state.coast_velocity *= decay;
+			if state.coast_velocity.length() < COAST_STOP_SPEED {
+				state.coast_velocity = egui::Vec2::ZERO;
+			} else {
+				request_repaint = true;
+			}
+		}
+
+		input.smooth_scroll_delta = wheel_out + trackpad_out;
+	});
+
+	ctx.data_mut(|data| data.insert_temp(id, state));
+	if request_repaint {
+		ctx.request_repaint();
+	}
 }
 /// Chromium / Discord default: 3 wheel lines times 40 px. winit reports one notch as `LineDelta` 1.0.
 pub const DISCORD_LINE_SCROLL_SPEED: f32 = 120.0;
@@ -321,4 +489,239 @@ impl Session {
 
 fn clamped_away(requested: f32, current: f32, next: f32) -> bool {
 	(requested - current).abs() > 0.5 && (next - current).signum() == (requested - current).signum()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn wheel_event(
+		unit: egui::MouseWheelUnit,
+		delta: egui::Vec2,
+		phase: egui::TouchPhase,
+	) -> egui::Event {
+		egui::Event::MouseWheel {
+			unit,
+			delta,
+			phase,
+			source: egui::MouseWheelSource::Unknown,
+			modifiers: egui::Modifiers::NONE,
+		}
+	}
+
+	fn step_frame(
+		ctx: &egui::Context,
+		time: f64,
+		preferences: model::ReadingPreferences,
+		events: Vec<egui::Event>,
+	) -> egui::Vec2 {
+		let mut result = egui::Vec2::ZERO;
+		ctx.run_ui(
+			egui::RawInput {
+				time: Some(time),
+				events,
+				..Default::default()
+			},
+			|ui| {
+				apply_preferences(ui.ctx(), preferences);
+				result = ui.input(|input| input.smooth_scroll_delta());
+			},
+		)
+		.drop_without_applying_deltas();
+		result
+	}
+
+	#[test]
+	fn trackpad_and_wheel_scale_independently_and_preserve_start_and_end_deltas() {
+		let ctx = egui::Context::default();
+		crate::design::apply(&ctx);
+		let prefs = model::ReadingPreferences {
+			smooth_scrolling: false,
+			scroll_speed_percent: 150,
+			trackpad_scroll_speed_percent: 200,
+			..Default::default()
+		};
+
+		// Start phase trackpad delta must not be dropped.
+		let start_delta = step_frame(
+			&ctx,
+			0.0,
+			prefs,
+			vec![wheel_event(
+				egui::MouseWheelUnit::Point,
+				egui::vec2(0.0, -10.0),
+				egui::TouchPhase::Start,
+			)],
+		);
+		assert_eq!(
+			start_delta,
+			egui::vec2(0.0, -10.0 * TRACKPAD_BASE_SCALE * 2.0)
+		);
+
+		// Move + End in the same frame preserves the Move delta, and mouse Line uses wheel speed.
+		let combined = step_frame(
+			&ctx,
+			1.0 / 60.0,
+			prefs,
+			vec![
+				wheel_event(
+					egui::MouseWheelUnit::Point,
+					egui::vec2(0.0, -5.0),
+					egui::TouchPhase::Move,
+				),
+				wheel_event(
+					egui::MouseWheelUnit::Point,
+					egui::Vec2::ZERO,
+					egui::TouchPhase::End,
+				),
+				wheel_event(
+					egui::MouseWheelUnit::Line,
+					egui::vec2(0.0, -1.0),
+					egui::TouchPhase::Move,
+				),
+			],
+		);
+		assert_eq!(
+			combined,
+			egui::vec2(
+				0.0,
+				-5.0 * TRACKPAD_BASE_SCALE * 2.0 - DISCORD_LINE_SCROLL_SPEED * 1.5
+			)
+		);
+	}
+
+	#[test]
+	fn trackpad_flick_launches_coasting_and_cancels_on_interrupts() {
+		let ctx = egui::Context::default();
+		crate::design::apply(&ctx);
+		let prefs = model::ReadingPreferences {
+			smooth_scrolling: true,
+			trackpad_scroll_speed_percent: 100,
+			..Default::default()
+		};
+
+		// Two fast downward flick frames while fingers are moving track 1:1.
+		let mut t = 0.0;
+		for _ in 0..3 {
+			t += 1.0 / 60.0;
+			let d = step_frame(
+				&ctx,
+				t,
+				prefs,
+				vec![wheel_event(
+					egui::MouseWheelUnit::Point,
+					egui::vec2(0.0, -25.0),
+					egui::TouchPhase::Move,
+				)],
+			);
+			assert_eq!(d, egui::vec2(0.0, -25.0 * TRACKPAD_BASE_SCALE));
+		}
+
+		// Finger lift triggers coasting on subsequent frames.
+		t += 1.0 / 60.0;
+		let end_delta = step_frame(
+			&ctx,
+			t,
+			prefs,
+			vec![wheel_event(
+				egui::MouseWheelUnit::Point,
+				egui::Vec2::ZERO,
+				egui::TouchPhase::End,
+			)],
+		);
+		assert_eq!(end_delta, egui::Vec2::ZERO);
+
+		t += 1.0 / 60.0;
+		let coast_1 = step_frame(&ctx, t, prefs, vec![]);
+		assert!(
+			coast_1.y < -5.0,
+			"expected inertial coasting, got {coast_1:?}"
+		);
+
+		t += 1.0 / 60.0;
+		let coast_2 = step_frame(&ctx, t, prefs, vec![]);
+		assert!(
+			coast_2.y < 0.0 && coast_2.y > coast_1.y,
+			"expected decaying coast"
+		);
+
+		// A mouse click cancels active coasting immediately.
+		t += 1.0 / 60.0;
+		let clicked = step_frame(
+			&ctx,
+			t,
+			prefs,
+			vec![egui::Event::PointerButton {
+				pos: egui::pos2(10.0, 10.0),
+				button: egui::PointerButton::Primary,
+				pressed: true,
+				modifiers: egui::Modifiers::NONE,
+			}],
+		);
+		assert_eq!(clicked, egui::Vec2::ZERO);
+		assert_eq!(
+			step_frame(&ctx, t + 1.0 / 60.0, prefs, vec![]),
+			egui::Vec2::ZERO
+		);
+
+		// A pause > COAST_STALE_SECS before End does not launch inertia.
+		t += 0.2;
+		step_frame(
+			&ctx,
+			t,
+			prefs,
+			vec![wheel_event(
+				egui::MouseWheelUnit::Point,
+				egui::vec2(0.0, -25.0),
+				egui::TouchPhase::Move,
+			)],
+		);
+		t += COAST_STALE_SECS + 0.05;
+		step_frame(
+			&ctx,
+			t,
+			prefs,
+			vec![wheel_event(
+				egui::MouseWheelUnit::Point,
+				egui::Vec2::ZERO,
+				egui::TouchPhase::End,
+			)],
+		);
+		assert_eq!(
+			step_frame(&ctx, t + 1.0 / 60.0, prefs, vec![]),
+			egui::Vec2::ZERO
+		);
+
+		// Turning smooth_scrolling off suppresses coasting.
+		let no_smooth = model::ReadingPreferences {
+			smooth_scrolling: false,
+			..prefs
+		};
+		t += 0.1;
+		step_frame(
+			&ctx,
+			t,
+			no_smooth,
+			vec![wheel_event(
+				egui::MouseWheelUnit::Point,
+				egui::vec2(0.0, -25.0),
+				egui::TouchPhase::Move,
+			)],
+		);
+		t += 1.0 / 60.0;
+		step_frame(
+			&ctx,
+			t,
+			no_smooth,
+			vec![wheel_event(
+				egui::MouseWheelUnit::Point,
+				egui::Vec2::ZERO,
+				egui::TouchPhase::End,
+			)],
+		);
+		assert_eq!(
+			step_frame(&ctx, t + 1.0 / 60.0, no_smooth, vec![]),
+			egui::Vec2::ZERO
+		);
+	}
 }

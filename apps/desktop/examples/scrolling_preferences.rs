@@ -5,10 +5,13 @@ use model::ReadingPreferences;
 fn main() {
 	let store = local_store::LocalStore::open(std::path::Path::new(":memory:")).unwrap();
 	for smooth_scrolling in [false, true] {
-		for scroll_speed_percent in [25, 100, 200, 300] {
+		for (scroll_speed_percent, trackpad_scroll_speed_percent) in
+			[(25, 25), (100, 100), (200, 350), (300, 500)]
+		{
 			let preferences = ReadingPreferences {
 				smooth_scrolling,
 				scroll_speed_percent,
+				trackpad_scroll_speed_percent,
 				..Default::default()
 			};
 			store.save_reading_preferences(preferences).unwrap();
@@ -34,18 +37,27 @@ fn main() {
 							..Default::default()
 						},
 						|ui| {
-							let before = ui.input(|input| input.smooth_scroll_delta().y);
 							ui::scroll::apply_preferences(&ctx, preferences);
-							let expected = if smooth_scrolling {
-								before
-							} else if frame != 0 {
-								0.0
-							} else if unit == egui::MouseWheelUnit::Line {
-								-1200.0
-							} else {
-								-10.0
-							} * (f32::from(scroll_speed_percent) / 100.0);
-							assert_eq!(ui.input(|input| input.smooth_scroll_delta().y), expected);
+							let actual = ui.input(|input| input.smooth_scroll_delta().y);
+							if unit == egui::MouseWheelUnit::Point {
+								let expected = if frame == 0 {
+									-10.0
+										* ui::scroll::TRACKPAD_BASE_SCALE
+										* (f32::from(trackpad_scroll_speed_percent) / 100.0)
+								} else {
+									0.0
+								};
+								assert_eq!(actual, expected);
+							} else if !smooth_scrolling {
+								let expected = if frame == 0 {
+									-1200.0 * (f32::from(scroll_speed_percent) / 100.0)
+								} else {
+									0.0
+								};
+								assert_eq!(actual, expected);
+							} else if frame == 0 {
+								assert!(actual < 0.0);
+							}
 						},
 					)
 					.drop_without_applying_deltas();
@@ -58,6 +70,16 @@ fn main() {
 			store
 				.save_reading_preferences(ReadingPreferences {
 					scroll_speed_percent,
+					..Default::default()
+				})
+				.is_err()
+		);
+	}
+	for trackpad_scroll_speed_percent in [0, 24, 501, u16::MAX] {
+		assert!(
+			store
+				.save_reading_preferences(ReadingPreferences {
+					trackpad_scroll_speed_percent,
 					..Default::default()
 				})
 				.is_err()

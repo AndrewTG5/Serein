@@ -905,8 +905,6 @@ struct Desktop {
 	game_mentions: game_mentions::Loader,
 	tray_setting: toggle_setting::Settings,
 	startup: startup::Startup,
-	/// Set by the startup G-SYNC check; taken once to offer the steady refresh rate.
-	gsync: std::sync::Arc<std::sync::atomic::AtomicBool>,
 	tray: Option<platform::tray::Tray>,
 	/// When a released push-to-talk key stops transmitting, after the release delay.
 	ptt_release: Option<std::time::Instant>,
@@ -1740,20 +1738,6 @@ impl Desktop {
 			gpu_video::install(render_state);
 		}
 		let startup = startup::Startup::new(&cc.egui_ctx, &runtime, &mut messaging, demo);
-		// A G-SYNC display follows this window's uneven presents and can flicker (#889), so the
-		// interface offers the steady refresh rate once. An answered offer never loads the driver
-		// library again, and fixtures ask only with `--demo-gsync-prompt`.
-		let gsync = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-		if !demo && !messaging.steady_refresh_rate && !messaging.steady_refresh_prompted {
-			let (found, wake) = (gsync.clone(), cc.egui_ctx.clone());
-			platform::gsync::detect(move |enabled| {
-				if enabled {
-					eprintln!("[Serein] G-SYNC display detected");
-					found.store(true, std::sync::atomic::Ordering::Relaxed);
-					wake.request_repaint();
-				}
-			});
-		}
 		// `--demo-toast`: representative semantic colors, so the transient notice layer
 		// can be captured without provoking a real failure.
 		#[cfg(feature = "demo")]
@@ -1769,19 +1753,6 @@ impl Desktop {
 			messaging
 				.toasts
 				.push(ui::design::Level::Success, "Friend request sent");
-		}
-		// `--demo-steady-refresh`: the steady refresh setting starts on, for frame-cadence samples.
-		#[cfg(feature = "demo")]
-		if demo && std::env::args().any(|arg| arg == "--demo-steady-refresh") {
-			messaging.steady_refresh_rate = true;
-		}
-		// `--demo-gsync-prompt`: the one-time steady refresh offer, without asking any driver.
-		#[cfg(feature = "demo")]
-		if demo && std::env::args().any(|arg| arg == "--demo-gsync-prompt") {
-			messaging.gsync_detected = true;
-			// Saved or unreadable preferences may already count as an answer.
-			messaging.steady_refresh_rate = false;
-			messaging.steady_refresh_prompted = false;
 		}
 		// `--demo-call-stream`: the direct-message peer shares a synthetic screen this device is
 		// watching, so the stream stage renders offline without any capture or network.
@@ -2358,7 +2329,6 @@ impl Desktop {
 			game_mentions: Default::default(),
 			tray_setting,
 			startup,
-			gsync,
 			tray: None,
 			tray_window,
 			instance: Default::default(),
@@ -5547,21 +5517,6 @@ impl eframe::App for Desktop {
 			// Speaking, notices, remote video, devices, hotkeys and deadlines each wake the UI
 			// themselves; this heartbeat only bounds a missed wake, so a call does not repaint at 20 Hz.
 			ctx.request_repaint_after(std::time::Duration::from_secs(1));
-		}
-		if self.gsync.swap(false, std::sync::atomic::Ordering::Relaxed) {
-			self.messaging.gsync_detected = true;
-		}
-		// Variable refresh rate displays follow the focused window's presents, so redrawing only on
-		// change swings them between their limits and flickers (#889). The opt-in steady rate asks
-		// for the next frame within half a refresh: a Fifo present blocks until the next refresh
-		// anyway, and a surface that stops blocking (locked or occluded) cannot spin a core.
-		if self.messaging.steady_refresh_rate
-			&& ctx.input(|input| {
-				input.focused
-					&& input.viewport().minimized != Some(true)
-					&& input.viewport().occluded != Some(true)
-			}) {
-			ctx.request_repaint_after(self.frame_period().unwrap_or(Duration::from_millis(16)) / 2);
 		}
 	}
 	fn ui(
