@@ -12,7 +12,7 @@ use std::{
 const NAMED_GROUPS: usize = 12;
 
 /// Texture names Serein creates without per-item data.
-const NAMES: [&str; 22] = [
+const NAMES: [&str; 20] = [
 	"egui_font_texture",
 	"service-image",
 	"service-animation",
@@ -22,8 +22,6 @@ const NAMES: [&str; 22] = [
 	"inline-video-poster",
 	"remote-stream",
 	"local-screen",
-	"local-camera",
-	"settings-camera",
 	"synthetic-stream",
 	"emoji-blank",
 	"theme-background",

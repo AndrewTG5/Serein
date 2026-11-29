@@ -179,26 +179,6 @@ fn id(data: &Value, key: &str) -> Result<u64, &'static str> {
 fn transition(data: &Value) -> Result<u16, &'static str> {
 	u16::try_from(number(data, "transition_id")?).map_err(|_| "Invalid voice transition")
 }
-/// Restarts the camera prediction chain for a DAVE transition, group change or resume,
-/// and asks the encoder for an IDR right away. The request bypasses the feedback
-/// throttle: an IDR requested just before may have been discarded by the restart.
-/// The throttle is also cleared, not armed: while the call is resuming or securing,
-/// pictures (including that IDR) are dropped before the chain sees them, so the first
-/// predicted picture rejected once sending resumes must be able to ask again at once.
-fn restart_camera(
-	video: &mut crate::camera_video::Sender,
-	keyframe_at: &mut Instant,
-	request_keyframe: impl FnOnce(),
-) {
-	video.restart();
-	request_keyframe();
-	*keyframe_at = Instant::now();
-}
-fn h264_negotiated(data: &Value) -> bool {
-	data["video_codec"]
-		.as_str()
-		.is_some_and(|codec| codec.eq_ignore_ascii_case("H264"))
-}
 /// Unofficial Go Live codec signaling; payload assignments are chosen by this client.
 /// HEVC/AV1 are receive-only. The sender/camera path continues to encode H.264.
 fn stream_codecs(sending: bool, receiving: bool, hevc: bool, av1: bool) -> Vec<Value> {
@@ -343,7 +323,6 @@ pub async fn run(
 	capture: Receiver<Frame>,
 	playback: SyncSender<crate::PlaybackFrame>,
 	controls: watch::Receiver<Controls>,
-	camera: Option<Receiver<crate::camera_video::Frame>>,
 	remote_video: Option<VideoSink>,
 	stream_audio: Option<Receiver<crate::PlaybackFrame>>,
 	emit: impl Fn(Status) -> Result<(), ()> + Send + 'static,
@@ -353,7 +332,6 @@ pub async fn run(
 		capture,
 		playback,
 		controls,
-		camera,
 		remote_video,
 		stream_audio,
 		emit,
@@ -368,7 +346,6 @@ pub async fn run_with_identity(
 	capture: Receiver<Frame>,
 	playback: SyncSender<crate::PlaybackFrame>,
 	controls: watch::Receiver<Controls>,
-	camera: Option<Receiver<crate::camera_video::Frame>>,
 	remote_video: Option<VideoSink>,
 	stream_audio: Option<Receiver<crate::PlaybackFrame>>,
 	emit: impl Fn(Status) -> Result<(), ()> + Send + 'static,
@@ -381,7 +358,6 @@ pub async fn run_with_identity(
 			capture,
 			playback,
 			controls,
-			camera,
 			remote_video,
 			stream_audio,
 			emit,
@@ -398,7 +374,6 @@ async fn run_inner(
 	capture: Receiver<Frame>,
 	playback: SyncSender<crate::PlaybackFrame>,
 	mut controls: watch::Receiver<Controls>,
-	camera: Option<Receiver<crate::camera_video::Frame>>,
 	remote_video: Option<VideoSink>,
 	stream_audio: Option<Receiver<crate::PlaybackFrame>>,
 	emit: impl Fn(Status) -> Result<(), ()>,
@@ -406,7 +381,7 @@ async fn run_inner(
 	url: String,
 	local_test: bool,
 ) -> Result<(), &'static str> {
-	let video_capable = camera.is_some() || remote_video.is_some();
+	let video_capable = remote_video.is_some();
 	let (decoder, lost) = match remote_video.map(spawn_decoder).transpose()? {
 		Some((decoder, lost)) => (Some(decoder), Some(lost)),
 		None => (None, None),
@@ -428,7 +403,7 @@ async fn run_inner(
 	.map_err(|_| "Voice connection timed out")?
 	.map_err(|_| "Voice TLS connection failed")?;
 	// Only voice-scoped credentials go to this validated endpoint; no account Authorization header.
-	json_send(&mut ws,json!({"op":0,"d":{"server_id":credentials.guild.unwrap_or(credentials.channel).to_string(),"user_id":credentials.user.to_string(),"session_id":credentials.session.expose(),"token":credentials.token.expose(),"video":video_capable,"streams":if camera.is_some(){vec![json!({"type":"video","rid":"100","quality":100})]}else{vec![]},"max_dave_protocol_version":1}})).await?;
+	json_send(&mut ws,json!({"op":0,"d":{"server_id":credentials.guild.unwrap_or(credentials.channel).to_string(),"user_id":credentials.user.to_string(),"session_id":credentials.session.expose(),"token":credentials.token.expose(),"video":video_capable,"streams":[],"max_dave_protocol_version":1}})).await?;
 	let mut dave = Dave::with_identity(
 		credentials.user.0,
 		credentials.peer.map(|peer| peer.0),
@@ -446,9 +421,6 @@ async fn run_inner(
 	let mut discovering = false;
 	let mut discovery_deadline = Instant::now();
 	let mut ssrc = 0u32;
-	let mut video = crate::camera_video::Sender::default();
-	// Earliest moment the camera may be asked for another keyframe.
-	let mut camera_keyframe_at = Instant::now();
 	// Receiving cameras acknowledge what arrived, as watched streams do. Without reception
 	// reports and transport-wide feedback, a sender's congestion control sees no evidence
 	// of available bandwidth for this receiver.
@@ -457,8 +429,6 @@ async fn run_inner(
 	let mut transport_feedback =
 		crate::transport_feedback::TransportFeedback::new(Instant::now().into_std());
 	let mut receive_reports = crate::video_feedback::ReceiveReports::new(Instant::now().into_std());
-	let mut video_tick = tokio::time::interval(Duration::from_millis(2));
-	video_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 	let mut mixer = crate::mixer::Mixer::default();
 	let mut stream_playout = crate::stream_playout::Playout::default();
 	let mut seq_ack: i64 = -1;
@@ -540,12 +510,6 @@ async fn run_inner(
 			if encryption.is_none() || resume_attempts >= 2 {
 				return Err(reason);
 			}
-			restart_camera(
-				&mut video,
-				&mut camera_keyframe_at,
-				crate::camera::request_keyframe,
-			);
-			video.announced = false;
 			resume_attempts += 1;
 			resuming = true;
 			ready_announced = false;
@@ -574,28 +538,6 @@ async fn run_inner(
 		}
 		tokio::select! {
 				   changed=controls.changed()=>{ if changed.is_err(){return Ok(());} },
-				   _=video_tick.tick(), if !video.is_empty()=>{
-					   let generation=controls.borrow().camera;
-					   if !dave.ready || resuming || generation==0 || generation!=video.generation {video.clear();}
-					   else if let Some(socket)=&udp {
-						   // Three packets per tick keep a 720p keyframe to a fraction of a second.
-						   for _ in 0..3 {
-							   let Some(packet)=video.next() else {break;};
-							   // A dropped datagram leaves later predicted pictures without their
-							   // reference: discard the rest and restart from a keyframe.
-							   if !udp_failures.try_send(socket,&packet,"Camera UDP send failed")? {
-								   metrics.video(Video::CameraSendDrops,1);
-								   video.restart();
-								   let now=Instant::now();
-								   if now>=camera_keyframe_at {
-									   crate::camera::request_keyframe();
-									   camera_keyframe_at=now+Duration::from_millis(300);
-								   }
-								   break;
-							   }
-						   }
-					   }
-				   },
 				   _=tick.tick()=>{
 					   let now=Instant::now();
 					   if deadline.is_some_and(|d|now>=d) {return Err(negotiation_timeout(heartbeat_ms.is_some(),udp.is_some(),encryption.is_some(),&dave,resuming));}
@@ -663,40 +605,6 @@ async fn run_inner(
 						   for media in requests {let (header,body)=pli(ssrc,media);udp_failures.send(socket,&crypto.seal_rtcp(&header,&body)?,"Voice RTCP send failed")?;}
 					   }
 					   let control=*controls.borrow();
-					   let camera_enabled=enabled && video.available() && control.camera!=0;
-					   let camera_changed=video.generation!=control.camera;
-					   if !camera_enabled || camera_changed {video.restart();}
-					   // A new camera generation may run at another frame rate: withdraw the old
-					   // announcement so the next picture announces the current one.
-					   if video.announced && (!camera_enabled || camera_changed) {
-						   json_send(&mut ws,video.announcement(ssrc,false,control.camera_rate)).await?;
-						   video.announced=false;
-					   }
-					   video.generation=control.camera;
-					   // Pictures predict from their predecessor: any frame dropped here breaks
-					   // the chain, and the camera is asked for a keyframe to restart it.
-					   // Bounded per tick, so a producer that keeps refilling the channel cannot
-					   // starve audio, reception or signaling.
-					   for _ in 0..crate::camera_video::MAX_QUEUED_FRAMES {
-						   let Some(camera)=&camera else {break;};
-						   let Ok(frame)=camera.try_recv() else {break;};
-						   if !camera_enabled || frame.generation!=control.camera
-							   || frame.data.len()>crate::camera_video::MAX_FRAME_BYTES {continue;}
-						   if !video.accepts(&frame) {
-							   if now>=camera_keyframe_at {
-								   crate::camera::request_keyframe();
-								   camera_keyframe_at=now+Duration::from_millis(300);
-							   }
-							   continue;
-						   }
-						   if !video.announced {
-							   json_send(&mut ws,video.announcement(ssrc,true,control.camera_rate)).await?;
-							   video.announced=true;
-						   }
-						   let normalized=crate::video_sps::normalize(&frame.data)?;
-						   let encrypted=dave.session.encrypt(davey::MediaType::VIDEO,davey::Codec::H264,&normalized).map_err(|_|"DAVE camera encryption failed")?;
-						   video.packetize(&encrypted,frame.timestamp,encryption.as_mut().ok_or("Missing camera transport key")?)?;
-					   }
 					   // Preserve ordinary callback batches. Only a real stall (four packet
 					   // intervals) discards queued speech; mute/security gates always flush.
 					   // Ready can synchronously enqueue the first frame after a delayed tick.
@@ -768,20 +676,12 @@ async fn run_inner(
 					   if length>MAX_PACKET {continue;}
 					   if discovering {
 						   let (address,port)=discovery(&packet[..length],ssrc)?;
-						   json_send(&mut ws,json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":if video_capable{vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120}),json!({"name":"H264","type":"video","priority":1000,"payload_type":101,"rtx_payload_type":102,"encode":camera.is_some(),"decode":decoder.is_some()})]}else{vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120})]}}})).await?;
+						   json_send(&mut ws,json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":if video_capable{vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120}),json!({"name":"H264","type":"video","priority":1000,"payload_type":101,"rtx_payload_type":102,"encode":false,"decode":decoder.is_some()})]}else{vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120})]}}})).await?;
 						   discovering=false;continue;
 					   }
 					   let Some(crypto)=&encryption else{continue;};
-					   // RTCP updates reception-report timing. A receiver that lost camera pictures
-					   // (PLI) or packets (NACK, no RTX here) stays frozen until the next keyframe,
-					   // so request one at most twice a second.
 					   if let Some(control)=crypto.open_rtcp(&packet[..length]) {
-						   let now=Instant::now();
-						   let _=receive_reports.sender_reports(&control,now.into_std());
-						   if video.announced && let Some(feedback)=crate::crypto::Encryption::parse_feedback(&control,video.ssrc()) && (feedback.keyframe || !feedback.nacks.is_empty()) && now>=camera_keyframe_at {
-							   crate::camera::request_keyframe();
-							   camera_keyframe_at=now+Duration::from_millis(500);
-						   }
+						   let _=receive_reports.sender_reports(&control,Instant::now().into_std());
 						   continue;
 					   }
 					   let start = metrics.start();
@@ -844,9 +744,6 @@ async fn run_inner(
 								   2=>{
 									   if udp.is_some(){return Err("Unexpected voice transport replacement; rejoin the call");}
 									   ssrc=u32::try_from(number(data,"ssrc")?).map_err(|_|"Invalid voice SSRC")?;
-									   video.configure(data,ssrc);
-									   // Video-capable clients announce their audio SSRC even with the camera off.
-										if camera.is_some() {json_send(&mut ws,video.announcement(ssrc,false,Default::default())).await?;}
 									   let address:IpAddr=data["ip"].as_str().ok_or("Missing voice server address")?.parse().map_err(|_|"Invalid voice server address")?;
 									   if !public_ip(address) && !(cfg!(test) && local_test && address.is_loopback()){return Err("Voice server advertised a nonpublic address");}
 									   let port=u16::try_from(number(data,"port")?).ok().filter(|p|*p>0).ok_or("Invalid voice server port")?;
@@ -866,8 +763,6 @@ async fn run_inner(
 									   encryption=Some(Encryption::new(&key));secured_at=Some(Instant::now());
 									   // Register the audio SSRC without opening a microphone or sending media.
 									   json_send(&mut ws,json!({"op":5,"d":{"speaking":0,"delay":0,"ssrc":ssrc}})).await?;
-									   video.negotiated=h264_negotiated(data);
-									   if camera.is_some(){emit(Status::CameraAvailable(video.available())).map_err(|_|"Call interface closed")?;}
 									   send(&mut ws,Message::Binary(dave.key_package()?.into())).await?;
 									   emit(Status::TransportReady).map_err(|_|"Call interface closed")?;
 									   emit(Status::Securing).map_err(|_|"Call interface closed")?;
@@ -885,7 +780,6 @@ async fn run_inner(
 										   if was_ready {
 											   dave.ready=true;
 										   } else {
-											   restart_camera(&mut video,&mut camera_keyframe_at,crate::camera::request_keyframe);
 											   deadline=Some(Instant::now()+Duration::from_secs(90));
 											   capture_reset=true;
 											   mixer.clear();
@@ -898,7 +792,6 @@ async fn run_inner(
 									   let was_ready=dave.ready;
 									   if dave.disconnect(user)? {
 										   if dave.alone() {
-											   restart_camera(&mut video,&mut camera_keyframe_at,crate::camera::request_keyframe);
 											   capture_reset=true;
 											   mixer.clear();
 											   dave.enter_sole_member_waiting()?;
@@ -911,7 +804,6 @@ async fn run_inner(
 											   dave.ready=true;
 											   deadline=None;
 										   } else if was_group_member {
-											   restart_camera(&mut video,&mut camera_keyframe_at,crate::camera::request_keyframe);
 											   deadline=Some(Instant::now()+Duration::from_secs(30));
 											   capture_reset=true;
 											   mixer.clear();
@@ -919,7 +811,6 @@ async fn run_inner(
 									   }
 								   },
 								   21=>{
-									   restart_camera(&mut video,&mut camera_keyframe_at,crate::camera::request_keyframe);
 									   if number(data,"protocol_version")?!=1 {return Err("Discord requested a voice encryption downgrade; call stopped");}
 									   capture_reset=true;
 									   let id = transition(data)?;
@@ -940,15 +831,13 @@ async fn run_inner(
 										   json_send(&mut ws,json!({"op":23,"d":{"transition_id":id}})).await?;
 									   }
 								   },
-								   22=>{restart_camera(&mut video,&mut camera_keyframe_at,crate::camera::request_keyframe);dave.execute(transition(data)?)?;},
+								   22=>{dave.execute(transition(data)?)?;},
 								   24=>{
-									   restart_camera(&mut video,&mut camera_keyframe_at,crate::camera::request_keyframe);
 									   if number(data,"protocol_version")?!=1 {return Err("Unsupported DAVE protocol version; call stopped");}
 									   if number(data,"epoch")?==1 {capture_reset=true;dave.reinitialize()?;deadline=Some(Instant::now()+Duration::from_secs(30));send(&mut ws,Message::Binary(dave.key_package()?.into())).await?;}
 								   },
 								   9=>{
 									   if !resuming{return Err("Unexpected voice resumption");}
-										if camera.is_some(){json_send(&mut ws,video.announcement(ssrc,false,Default::default())).await?;}
 									   json_send(&mut ws,json!({"op":5,"d":{"speaking":0,"delay":0,"ssrc":ssrc}})).await?;
 									   speaking=false;silence=0;
 									   resuming=false;
@@ -975,7 +864,6 @@ async fn run_inner(
 									   if let Some(response)=dave.proposals(data)? {send(&mut ws,Message::Binary(response.into())).await?;}
 								   },
 								   29|30=>{
-									   restart_camera(&mut video,&mut camera_keyframe_at,crate::camera::request_keyframe);
 									   ready_announced=false;waiting_announced=false;
 									   match dave.group_changed(opcode,data){
 										   Ok(id)=>{if id!=0 {json_send(&mut ws,json!({"op":23,"d":{"transition_id":id}})).await?;}},
@@ -1927,30 +1815,6 @@ mod tests {
 	use crate::video_receive::Receivers;
 	use opus2::Decoder;
 	#[test]
-	fn camera_transition_requests_a_keyframe_despite_the_feedback_throttle() {
-		let frame = |sequence, keyframe| crate::camera_video::Frame {
-			generation: 1,
-			sequence,
-			keyframe,
-			timestamp: 0,
-			data: Vec::new(),
-		};
-		let mut video = crate::camera_video::Sender::default();
-		assert!(video.accepts(&frame(1, true)));
-		assert!(video.accepts(&frame(2, false)));
-		// Feedback just requested an IDR, so the throttle would block another one.
-		let mut keyframe_at = Instant::now() + Duration::from_secs(60);
-		let mut requests = 0;
-		restart_camera(&mut video, &mut keyframe_at, || requests += 1);
-		assert_eq!(requests, 1);
-		// The throttle is cleared, so the first predicted picture rejected once sending
-		// resumes (its IDR may have been dropped mid-resume) asks again immediately.
-		assert!(keyframe_at <= Instant::now());
-		// Predicted pictures already in flight are still dropped until the new IDR.
-		assert!(!video.accepts(&frame(3, false)));
-		assert!(video.accepts(&frame(4, true)));
-	}
-	#[test]
 	fn stream_negotiation_advertises_only_available_receive_codecs_and_keeps_h264_senders() {
 		for (sending, receiving, available) in [
 			(false, true, true),
@@ -2860,14 +2724,6 @@ mod tests {
 			960
 		);
 		assert!(output.iter().any(|sample| sample.abs() > 0.01));
-
-		{
-			assert!(h264_negotiated(&json!({"video_codec":"H264"})));
-			assert!(!h264_negotiated(&json!({"video_codec":"VP8"})));
-			assert!(!h264_negotiated(
-				&json!({"sdp":"a=rtpmap:101 H264/90000\\r\\n"})
-			));
-		}
 	}
 	#[tokio::test]
 	async fn local_voice_websocket_udp_dave_and_opus_exchange() {
@@ -2900,7 +2756,8 @@ mod tests {
 			assert_eq!(identify["op"], 0);
 			assert_eq!(identify["d"]["server_id"], if guild { "30" } else { "3" });
 			assert_eq!(identify["d"]["max_dave_protocol_version"], 1);
-			assert_eq!(identify["d"]["video"], true);
+			assert_eq!(identify["d"]["video"], false);
+			assert_eq!(identify["d"]["streams"], json!([]));
 			ws.send(Message::Text(
 				json!({"op":8,"d":{"heartbeat_interval":5000}})
 					.to_string()
@@ -2915,24 +2772,6 @@ mod tests {
 			))
 			.await
 			.unwrap();
-			loop {
-				let event: Value =
-					serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap())
-						.unwrap();
-				if event["op"] == 3 {
-					ws.send(Message::Text(
-						json!({"op":6,"d":{"t":event["d"]["t"]}}).to_string().into(),
-					))
-					.await
-					.unwrap();
-					continue;
-				}
-				assert_eq!(event["op"], 12);
-				assert_eq!(event["d"]["audio_ssrc"], 42);
-				assert_eq!(event["d"]["video_ssrc"], 0);
-				assert_eq!(event["d"]["streams"], json!([]));
-				break;
-			}
 			let mut probe = [0; 4096];
 			let (n, client) = udp.recv_from(&mut probe).await.unwrap();
 			assert_eq!(n, 74);
@@ -3204,7 +3043,6 @@ mod tests {
 		capture_tx.try_send([0.25; 960]).unwrap();
 		let (playback, playback_rx) = std::sync::mpsc::sync_channel(8);
 		let (control_tx, control_rx) = watch::channel(Controls::default());
-		let (_camera_tx, camera_rx) = std::sync::mpsc::sync_channel(1);
 		let (status_tx, mut status_rx) = tokio::sync::mpsc::channel(8);
 		let (latency_tx, latency_rx) = std::sync::mpsc::sync_channel(8);
 		let task = tokio::spawn(run_inner(
@@ -3212,7 +3050,6 @@ mod tests {
 			capture,
 			playback,
 			control_rx,
-			Some(camera_rx),
 			None,
 			None,
 			move |status| match status {
@@ -3232,7 +3069,6 @@ mod tests {
 				status_rx.recv().await.unwrap(),
 				Status::Discovering
 			));
-			assert!(matches!(status_rx.recv().await.unwrap(), Status::CameraAvailable(false)));
 			assert!(matches!(
 				status_rx.recv().await.unwrap(),
 				Status::TransportReady
@@ -3270,7 +3106,7 @@ mod tests {
 							if let Some(sender) = waiting_tx.take() { sender.send(()).unwrap(); }
 						}
 						Status::Connecting | Status::Discovering | Status::Securing
-						| Status::TransportReady | Status::Speaking(_) | Status::CameraAvailable(_) => {}
+						| Status::TransportReady | Status::Speaking(_) => {}
 						Status::Latency(_) => unreachable!("latency uses its own queue"),
 					},
 					result = &mut captured_rx, if !captured => {
@@ -3349,20 +3185,6 @@ mod tests {
 			))
 			.await
 			.unwrap();
-			loop {
-				let event: Value =
-					serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap())
-						.unwrap();
-				if event["op"] == 3 {
-					ws.send(Message::Text(
-						json!({"op":6,"d":{"t":event["d"]["t"]}}).to_string().into(),
-					))
-					.await
-					.unwrap();
-					continue;
-				}
-				break;
-			}
 			let mut probe = [0; 4096];
 			let (n, client) = udp.recv_from(&mut probe).await.unwrap();
 			assert_eq!(n, 74);
@@ -3468,14 +3290,12 @@ mod tests {
 		let (_capture_tx, capture) = std::sync::mpsc::sync_channel(8);
 		let (playback, _playback_rx) = std::sync::mpsc::sync_channel(8);
 		let (control_tx, control_rx) = watch::channel(Controls::default());
-		let (_camera_tx, camera_rx) = std::sync::mpsc::sync_channel(1);
 		let (status_tx, mut status_rx) = tokio::sync::mpsc::channel(8);
 		let task = tokio::spawn(run_inner(
 			credentials,
 			capture,
 			playback,
 			control_rx,
-			Some(camera_rx),
 			None,
 			None,
 			move |status| status_tx.try_send(status).map_err(|_| ()),

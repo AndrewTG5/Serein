@@ -148,10 +148,8 @@ pub(crate) enum Video {
 	TwccReported,
 	TwccMissing,
 	TwccDiscarded,
-	/// Outgoing camera datagrams the socket refused; each restarts the camera from a keyframe.
-	CameraSendDrops,
 }
-const VIDEO_SLOTS: usize = Video::CameraSendDrops as usize + 1;
+const VIDEO_SLOTS: usize = Video::TwccDiscarded as usize + 1;
 
 /// Opt-in only; media callbacks do no additional atomic work when diagnostics are off.
 pub(crate) fn enabled() -> bool {
@@ -282,34 +280,25 @@ pub(crate) enum Signal {
 }
 const SIGNAL_SLOTS: usize = 17;
 static SCREEN_ENCODERS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-static CAMERA_ENCODERS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-/// Counts only currently live encoders, separately for screen sharing and camera video.
+/// Counts only currently live encoders for screen sharing.
 pub(crate) struct EncoderRegistration {
-	counts: &'static [AtomicU64; 2],
 	hardware: Option<bool>,
 }
 
 impl EncoderRegistration {
-	pub(crate) fn new(screen: bool, hardware: bool) -> Self {
-		let mut registration = Self {
-			counts: if screen {
-				&SCREEN_ENCODERS
-			} else {
-				&CAMERA_ENCODERS
-			},
-			hardware: None,
-		};
+	pub(crate) fn new(hardware: bool) -> Self {
+		let mut registration = Self { hardware: None };
 		registration.set(Some(hardware));
 		registration
 	}
 
 	pub(crate) fn set(&mut self, hardware: Option<bool>) {
 		if let Some(previous) = self.hardware {
-			self.counts[usize::from(!previous)].fetch_sub(1, Ordering::Relaxed);
+			SCREEN_ENCODERS[usize::from(!previous)].fetch_sub(1, Ordering::Relaxed);
 		}
 		if let Some(current) = hardware {
-			self.counts[usize::from(!current)].fetch_add(1, Ordering::Relaxed);
+			SCREEN_ENCODERS[usize::from(!current)].fetch_add(1, Ordering::Relaxed);
 		}
 		self.hardware = hardware;
 	}
@@ -573,7 +562,6 @@ impl Metrics {
 		let Some(send) = self.send else { return };
 		self.report.encoder_counts = match self.report.scope {
 			Scope::StreamSend | Scope::ScreenVideo => Some(&SCREEN_ENCODERS),
-			Scope::Transport => Some(&CAMERA_ENCODERS),
 			_ => None,
 		}
 		.map_or([0; 2], |counts| {
@@ -717,7 +705,6 @@ fn write_report(report: Report, bytes: &mut usize, writer: &mut impl Write) -> b
 			twcc_reported,
 			twcc_missing,
 			twcc_discarded,
-			camera_send_drops,
 		] = report.video;
 		let encoded_bps = encoded_bytes
 			.saturating_mul(8000)
@@ -727,7 +714,7 @@ fn write_report(report: Report, bytes: &mut usize, writer: &mut impl Write) -> b
 			.saturating_mul(8000)
 			.checked_div(report.window_ms)
 			.unwrap_or(0);
-		line.push_str(&format!(" receive_transport: video_rtp_bytes={video_rtp_bytes} video_rtp_bps={video_rtp_bps} probe_packets={probe_packets} probe_bytes={probe_bytes} twcc_received={twcc_received} twcc_sent={twcc_sent} twcc_reported={twcc_reported} twcc_missing={twcc_missing} twcc_discarded={twcc_discarded} camera_send_drops={camera_send_drops}"));
+		line.push_str(&format!(" receive_transport: video_rtp_bytes={video_rtp_bytes} video_rtp_bps={video_rtp_bps} probe_packets={probe_packets} probe_bytes={probe_bytes} twcc_received={twcc_received} twcc_sent={twcc_sent} twcc_reported={twcc_reported} twcc_missing={twcc_missing} twcc_discarded={twcc_discarded}"));
 		line.push_str(&format!(
 			" av1_frames={av1_frames} av1_packets={av1_packets} session_av1={session_av1} repair: repair_expired={repair_expired} repair_late={repair_late} repair_response_ms={repair_response_ms} repair_budget_ms={repair_budget_ms}"
 		));

@@ -725,7 +725,7 @@ impl Connection {
                             }
 							if let Command::Voice(control)=command {
                                 use client_core::voice::{Command as V,Event as E};
-                                let (channel,request)=match control {V::AbandonSession{channel,request}|V::ConfirmSession{channel,request,..}|V::Join{channel,request,..}|V::Ring{channel,request}|V::Leave{channel,request}|V::SetMute{channel,request,..}|V::SetCamera{channel,request,..}=>(channel,request),V::Decline{channel}=>(channel,0),V::RingRecipient{..}|V::Sync{..}|V::StartStream{..}|V::StopStream{..}|V::WatchStream{..}|V::StopWatching{..}=>unreachable!("sync and stream actions routed above")};
+                                let (channel,request)=match control {V::AbandonSession{channel,request}|V::ConfirmSession{channel,request,..}|V::Join{channel,request,..}|V::Ring{channel,request}|V::Leave{channel,request}|V::SetMute{channel,request,..}=>(channel,request),V::Decline{channel}=>(channel,0),V::RingRecipient{..}|V::Sync{..}|V::StartStream{..}|V::StopStream{..}|V::WatchStream{..}|V::StopWatching{..}=>unreachable!("sync and stream actions routed above")};
                                 if let V::AbandonSession{channel,request}=control {
                                     let owner=voice_request.map(|(channel,request,_)|(channel,request));
                                     if voice_request.is_some_and(|(id,r,_)|id==channel && r==request) {
@@ -1866,7 +1866,6 @@ fn ring_action(
 			| V::Sync { .. }
 			| V::Leave { .. }
 			| V::SetMute { .. }
-			| V::SetCamera { .. }
 			| V::StartStream { .. }
 			| V::StopStream { .. }
 			| V::WatchStream { .. }
@@ -1900,7 +1899,6 @@ fn ring_action(
 		| V::Sync { .. }
 		| V::Leave { .. }
 		| V::SetMute { .. }
-		| V::SetCamera { .. }
 		| V::StartStream { .. }
 		| V::StopStream { .. }
 		| V::WatchStream { .. }

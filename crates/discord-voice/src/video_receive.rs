@@ -105,10 +105,12 @@ enum Decode {
 
 /// True when the cleartext Annex-B access unit carries both an SPS and a PPS, so a freshly
 /// created decoder can start from it.
+#[cfg(test)]
 pub(crate) fn has_parameter_sets(frame: &[u8]) -> bool {
 	Codec::H264.has_parameter_sets(frame)
 }
 
+#[cfg(any(test, target_os = "windows"))]
 pub(crate) fn is_keyframe(frame: &[u8]) -> bool {
 	Codec::H264.is_keyframe(frame)
 }

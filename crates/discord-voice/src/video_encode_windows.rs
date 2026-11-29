@@ -1,8 +1,7 @@
-//! Bounded Media Foundation hardware H.264 encoder for Windows screen sharing and camera video.
+//! Bounded Media Foundation hardware H.264 encoder for Windows screen sharing.
 #![allow(unsafe_code)]
 
 use super::{Config, Profile};
-use crate::screen::i420_to_nv12;
 use std::{
 	marker::PhantomData,
 	rc::Rc,
@@ -114,7 +113,6 @@ impl Encoder {
 			let _ = output.SetUINT32(
 				&MF_MT_MPEG2_PROFILE,
 				match config.profile {
-					Profile::Baseline => eAVEncH264VProfile_Base.0 as u32,
 					Profile::Main => eAVEncH264VProfile_Main.0 as u32,
 				},
 			);
@@ -178,24 +176,6 @@ impl Encoder {
 				.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate))
 				.map_err(|_| FAILED)
 		}
-	}
-
-	pub(crate) fn encode(
-		&mut self,
-		y: &[u8],
-		u: &[u8],
-		v: &[u8],
-		force_keyframe: bool,
-	) -> Result<(Vec<u8>, bool), &'static str> {
-		let length = y
-			.len()
-			.checked_add(u.len())
-			.and_then(|length| length.checked_add(v.len()))
-			.filter(|_| u.len() == v.len() && y.len() == u.len() * 4)
-			.ok_or(FAILED)?;
-		self.encode_with(length, force_keyframe, |picture| {
-			i420_to_nv12(y, u, v, picture)
-		})
 	}
 
 	/// Encode one `length`-byte NV12 picture that `fill` writes into the native buffer.
@@ -448,10 +428,11 @@ fn sample_bytes(sample: &IMFSample, max_bytes: usize) -> Result<Vec<u8>, &'stati
 #[cfg(test)]
 mod tests {
 	use super::*;
+	const TEST_ENCODED_LIMIT: usize = 256 * 1024;
 	#[test]
 	fn larger_native_buffer_does_not_relax_encoded_sample_limit() {
 		let _runtime = Runtime::open().unwrap();
-		let limit = crate::camera::MAX_ENCODED_BYTES;
+		let limit = TEST_ENCODED_LIMIT;
 		// Synthetic memory only: no transform, GPU, capture device or transport.
 		unsafe {
 			let capacity = 640 * 480 * 3 / 2;
@@ -477,7 +458,7 @@ mod tests {
 				cbSize: 1280 * 720 * 3 / 2,
 				cbAlignment: 0,
 			};
-			assert!(info.cbSize as usize > crate::camera::MAX_ENCODED_BYTES);
+			assert!(info.cbSize as usize > TEST_ENCODED_LIMIT);
 			assert_eq!(
 				output_buffer_size(&info, 1280 * 720 * 4).unwrap(),
 				info.cbSize

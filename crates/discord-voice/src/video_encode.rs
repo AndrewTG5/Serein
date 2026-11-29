@@ -1,4 +1,4 @@
-//! Platform hardware H.264 encoders shared by screen sharing and the camera.
+//! Platform hardware H.264 encoder for Windows screen sharing.
 //!
 //! Media Foundation on Windows; Linux encodes inside its GStreamer pipelines instead. Every
 //! backend is optional: callers keep an openh264 encoder for the machines and formats the
@@ -11,8 +11,7 @@ pub(crate) mod windows;
 #[cfg(target_os = "windows")]
 pub(crate) use windows as hardware;
 
-/// One hardware encoder's output format. Bounds come from the caller because a screen frame
-/// and a camera frame have very different limits.
+/// One hardware encoder's output format.
 #[derive(Clone, Copy)]
 pub(crate) struct Config {
 	pub width: u32,
@@ -21,15 +20,11 @@ pub(crate) struct Config {
 	pub bit_rate: u32,
 	/// Largest encoded access unit the caller's transport accepts.
 	pub max_bytes: usize,
-	/// Screen sharing already ships Main; the camera keeps the Baseline profile its
-	/// software encoder has always sent, so its wire format is unchanged.
 	pub profile: Profile,
 }
 
 /// H.264 profile requested from the hardware encoder.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Profile {
-	Baseline,
-	#[cfg_attr(target_os = "linux", allow(dead_code))]
 	Main,
 }

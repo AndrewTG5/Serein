@@ -477,7 +477,7 @@ impl ScreenEncoder {
 			None
 		};
 		Ok(Self {
-			diagnostics: crate::diagnostics::EncoderRegistration::new(true, hardware.is_some()),
+			diagnostics: crate::diagnostics::EncoderRegistration::new(hardware.is_some()),
 			software,
 			i420: Vec::new(),
 			hardware,
@@ -564,28 +564,6 @@ pub(crate) fn software_rate_change(current: u32, target: u32) -> bool {
 	// Always honor congestion cuts of at least 15%; grow in 25% steps.
 	u64::from(target) * 100 <= u64::from(current) * 85
 		|| u64::from(target) * 100 >= u64::from(current) * 125
-}
-
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn i420_to_nv12(
-	y: &[u8],
-	u: &[u8],
-	v: &[u8],
-	output: &mut [u8],
-) -> Result<(), &'static str> {
-	if u.len() != v.len() || y.len() != u.len() * 4 || output.len() != y.len() + u.len() + v.len() {
-		return Err("Invalid screen encoder color planes");
-	}
-	output[..y.len()].copy_from_slice(y);
-	for (pair, (&u, &v)) in output[y.len()..]
-		.as_chunks_mut::<2>()
-		.0
-		.iter_mut()
-		.zip(u.iter().zip(v))
-	{
-		pair.copy_from_slice(&[u, v]);
-	}
-	Ok(())
 }
 
 pub(super) fn encoder(settings: Settings, bitrate: u32) -> Result<Encoder, &'static str> {
@@ -827,13 +805,5 @@ mod tests {
 			)
 			.is_err()
 		);
-	}
-
-	#[test]
-	fn interleaves_i420_chroma_for_windows_nv12() {
-		let mut nv12 = [0; 12];
-		i420_to_nv12(&[1, 2, 3, 4, 5, 6, 7, 8], &[9, 10], &[11, 12], &mut nv12).unwrap();
-		assert_eq!(nv12, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 10, 12]);
-		assert!(i420_to_nv12(&[0; 4], &[0; 2], &[0; 2], &mut [0; 8]).is_err());
 	}
 }

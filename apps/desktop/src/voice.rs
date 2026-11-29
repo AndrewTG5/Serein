@@ -139,7 +139,6 @@ impl Pending {
 }
 enum Notice {
 	TransportReady(u64),
-	CameraAvailable(bool),
 	WaitingForPeer,
 	Progress(Phase),
 	MediaReady(String),
@@ -175,9 +174,6 @@ struct Live {
 	task: JoinHandle<()>,
 	devices: Devices,
 	device_deadline: Option<Instant>,
-	camera_frames: mpsc::SyncSender<discord_voice::camera_video::Frame>,
-	camera_negotiated: bool,
-	camera_clock: Instant,
 	/// Latest decoded camera picture per remote user, replaced (never queued) by the decoder.
 	remote_video: Arc<std::sync::Mutex<RemotePictures>>,
 	/// Decoded audio of a watched stream, mixed into this call's playback.
@@ -190,6 +186,8 @@ struct CallCues {
 	peers: Option<[u64; voice::MAX_PARTICIPANTS]>,
 	/// Peers announcing Go Live in the last snapshot; the local share cues itself.
 	streamers: Option<[u64; voice::MAX_PARTICIPANTS]>,
+	/// Remote peers announcing camera video in the last snapshot.
+	cameras: Option<[u64; voice::MAX_PARTICIPANTS]>,
 }
 impl CallCues {
 	fn poll(
@@ -211,7 +209,9 @@ impl CallCues {
 		}
 		let mut peers = [0; voice::MAX_PARTICIPANTS];
 		let mut streamers = [0; voice::MAX_PARTICIPANTS];
+		let mut cameras = [0; voice::MAX_PARTICIPANTS];
 		let mut streaming = streamers.iter_mut();
+		let mut video = cameras.iter_mut();
 		for (slot, participant) in peers.iter_mut().zip(
 			participants
 				.iter()
@@ -223,12 +223,21 @@ impl CallCues {
 			{
 				*stream = participant.user.0;
 			}
+			if participant.video
+				&& let Some(camera) = video.next()
+			{
+				*camera = participant.user.0;
+			}
 		}
 		let previous_streamers = self
 			.streamers
 			.replace(streamers)
 			.unwrap_or([0; voice::MAX_PARTICIPANTS]);
-		// Discord ranks a new stream above membership changes made in the same update.
+		let previous_cameras = self
+			.cameras
+			.replace(cameras)
+			.unwrap_or([0; voice::MAX_PARTICIPANTS]);
+		// Discord ranks a new stream or remote camera above membership changes made in the same update.
 		let stream_cue = self
 			.peers
 			.is_some_and(|_| {
@@ -237,6 +246,14 @@ impl CallCues {
 					.any(|user| *user != 0 && !previous_streamers.contains(user))
 			})
 			.then_some(Sound::ScreenShareOn);
+		let camera_cue = self
+			.peers
+			.is_some_and(|_| {
+				cameras
+					.iter()
+					.any(|user| *user != 0 && !previous_cameras.contains(user))
+			})
+			.then_some(Sound::CameraOn);
 		// ponytail: membership scans are capped at 64 IDs; no per-frame set allocation.
 		let membership_cue = self.peers.replace(peers).and_then(|previous| {
 			if previous
@@ -251,14 +268,13 @@ impl CallCues {
 					.then_some(Sound::UserJoin)
 			}
 		});
-		cue.or(stream_cue).or(membership_cue)
+		cue.or(stream_cue).or(camera_cue).or(membership_cue)
 	}
 }
 /// Remote cameras kept as textures at once; matches the transport's source limit.
 const MAX_REMOTE_VIDEO: usize = 16;
 /// Latest native picture per remote user plus a dirty flag; the UI uploads dirty ones.
 type RemotePictures = Vec<(u64, platform::video::Picture, bool)>;
-type CameraPicture = Option<(Arc<egui::ColorImage>, bool)>;
 
 /// Replace one user's latest picture in place: a plain copy of the decoder's planes, reusing
 /// the previous allocation. Colour conversion happens on the GPU at upload.
@@ -285,38 +301,11 @@ fn store_remote_frame(
 	true
 }
 
-#[allow(clippy::chunks_exact_to_as_chunks)] // Matches egui's allocation fallback loop.
-fn store_camera_frame(picture: &mut CameraPicture, rgb: &[u8]) -> bool {
-	let size = [discord_voice::camera::WIDTH, discord_voice::camera::HEIGHT];
-	if rgb.len() != size[0] * size[1] * 3 {
-		return false;
-	}
-	let (image, dirty) =
-		picture.get_or_insert_with(|| (Arc::new(egui::ColorImage::default()), false));
-	if let Some(image) = Arc::get_mut(image)
-		&& image.resolution() == size
-	{
-		for (pixel, rgb) in image.pixels_mut().iter_mut().zip(rgb.chunks_exact(3)) {
-			*pixel = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-		}
-	} else {
-		*image = Arc::new(egui::ColorImage::from_rgb(size, rgb));
-	}
-	*dirty = true;
-	true
-}
-
 struct MicPreview {
 	audio: Audio,
 	devices: Devices,
 	failure: Arc<OnceLock<&'static str>>,
 	started: Instant,
-}
-
-struct CameraTest {
-	camera: discord_voice::camera::Camera,
-	device: Option<String>,
-	picture: Arc<std::sync::Mutex<CameraPicture>>,
 }
 
 /// Waits before each automatic rejoin after joined media dropped, like Discord's client.
@@ -354,8 +343,6 @@ struct Rejoin {
 	at: Option<Instant>,
 	/// When the rejoined call connected.
 	recovered: Option<Instant>,
-	/// The camera was on when media dropped; it comes back with the call.
-	camera: bool,
 	/// Whether this attempt already asked to leave: a join before the departure is a no-op.
 	departed: bool,
 	/// Whether Discord confirmed that departure.
@@ -364,20 +351,13 @@ struct Rejoin {
 
 #[derive(Default)]
 pub struct Voice {
-	camera_test: Option<CameraTest>,
 	mic_preview: Option<MicPreview>,
 	screen: crate::screen::Screen,
 	watch: crate::watch::Watch,
-	camera: Option<discord_voice::camera::Camera>,
-	camera_device: Option<String>,
-	camera_generation: u64,
-	camera_restart_deadline: Option<Instant>,
-	camera_preview: Option<std::sync::Arc<std::sync::Mutex<CameraPicture>>>,
 	pending: Option<Pending>,
 	live: Option<Live>,
 	retiring: Option<mpsc::Receiver<()>>,
 	device_scan: Option<mpsc::Receiver<Result<discord_voice::audio::DeviceList, &'static str>>>,
-	camera_scan: Option<mpsc::Receiver<Result<discord_voice::camera::DeviceList, &'static str>>>,
 	/// Remote camera textures behind `ui.voice_remote_video`, by user.
 	remote_textures: Vec<(Id, crate::gpu_video::VideoTexture)>,
 	/// A joined call failed; the next poll plays the leave cue a hangup would.
@@ -389,7 +369,6 @@ pub struct Voice {
 }
 impl Voice {
 	pub fn stop(&mut self) {
-		self.camera_test = None;
 		self.mic_preview = None;
 		// Logout stops polling; the next poll (or `MessagingUi::clear`) drops the borrowed
 		// ids before a frame paints, and disposal waits for the current frame.
@@ -397,7 +376,6 @@ impl Voice {
 		self.screen.stop();
 		self.watch.stop();
 		self.pending = None;
-		self.stop_camera();
 		if let Some(live) = self.live.take() {
 			live.audio.set_ready(false);
 			live.task.abort();
@@ -413,26 +391,7 @@ impl Voice {
 			.is_some_and(|live| live.cues.joined && live.generation == state.generation);
 		self.stop();
 	}
-	pub fn stop_camera(&mut self) {
-		self.camera_restart_deadline = None;
-		if let Some(camera) = &self.camera {
-			camera.stop();
-		}
-		self.camera_preview = None;
-		if let Some(live) = &self.live {
-			live.controls.send_if_modified(|controls| {
-				let changed = controls.camera != 0;
-				controls.camera = 0;
-				changed
-			});
-		}
-	}
 	fn reap(&mut self) {
-		if self.camera_preview.is_none()
-			&& self.camera.as_ref().is_some_and(|camera| camera.stopped())
-		{
-			self.camera = None;
-		}
 		if self
 			.retiring
 			.as_ref()
@@ -442,7 +401,6 @@ impl Voice {
 		}
 	}
 	pub fn begin(&mut self, state: &State, ring: bool) -> Result<(), &'static str> {
-		self.camera_test = None;
 		self.mic_preview = None;
 		self.reap();
 		if self.retiring.is_some() {
@@ -801,7 +759,7 @@ impl Voice {
 			return None;
 		}
 		let call = state.voice.active.as_ref()?;
-		let (channel, request, camera) = (call.channel, call.request, call.camera);
+		let (channel, request) = (call.channel, call.request);
 		let joined = self.live.as_ref().is_some_and(|live| {
 			live.cues.joined && live.generation == state.generation && live.channel == channel
 		});
@@ -844,7 +802,6 @@ impl Voice {
 			attempt,
 			at: Some(Instant::now() + REJOIN_DELAYS[usize::from(attempt) - 1]),
 			recovered: None,
-			camera: camera || previous.is_some_and(|rejoin| rejoin.camera),
 			departed: false,
 			departure_confirmed: false,
 		});
@@ -880,13 +837,8 @@ impl Voice {
 			command
 		}
 	}
-	/// Drive a pending automatic rejoin; returns its join or a restored camera.
-	fn poll_rejoin(
-		&mut self,
-		state: &mut State,
-		ui: &ui::MessagingUi,
-		ctx: &egui::Context,
-	) -> Option<Command> {
+	/// Drive a pending automatic rejoin; returns its join command.
+	fn poll_rejoin(&mut self, state: &mut State, ctx: &egui::Context) -> Option<Command> {
 		let rejoin = self.rejoin.as_mut()?;
 		let Some(call) = state.voice.active.as_ref().filter(|call| {
 			rejoin.generation == state.generation
@@ -904,10 +856,6 @@ impl Voice {
 				return None;
 			}
 			let recovered = *rejoin.recovered.get_or_insert_with(Instant::now);
-			if rejoin.camera && ui.voice_camera_available {
-				rejoin.camera = false;
-				return state.set_call_camera(true);
-			}
 			if recovered.elapsed() >= REJOIN_STABLE {
 				self.rejoin = None;
 			} else {
@@ -984,7 +932,7 @@ impl Voice {
 			ui.notification_preview = Some(Sound::UserLeave);
 			ctx.request_repaint();
 		}
-		if let Some(command) = self.poll_rejoin(state, ui, ctx) {
+		if let Some(command) = self.poll_rejoin(state, ctx) {
 			return Some(command);
 		}
 		// A live call keeps its place while the system has no audio device; the audio worker
@@ -1001,14 +949,12 @@ impl Voice {
 		ui.voice_switch_ready =
 			self.pending.is_none() && self.live.is_none() && self.retiring.is_none();
 		self.poll_mic_preview(state, ui, ctx);
-		self.poll_camera_test(state, ui, ctx);
 		ui.voice_speaking.clear();
 		ui.voice_microphone_unavailable = false;
 		ui.voice_suppression_fell_back = self
 			.mic_preview
 			.as_ref()
 			.is_some_and(|preview| preview.audio.suppression_fell_back());
-		self.poll_camera_devices(state.demo, ui, ctx);
 		if ui.voice_refresh_devices {
 			ui.voice_refresh_devices = false;
 			if !state.demo && self.device_scan.is_none() {
@@ -1054,9 +1000,6 @@ impl Voice {
 			.filter(|call| call.phase != Phase::Failed)
 			.map(|call| (state.generation, call.channel, call.request));
 		if expected.is_none() {
-			ui.voice_camera_available = false;
-			ui.voice_camera_preview = None;
-			ui.voice_camera_status = "";
 			ui.voice_privacy_code = None;
 		}
 		// Remote camera textures exist only for live media and are always dropped together
@@ -1216,7 +1159,6 @@ impl Voice {
 					break;
 				};
 				match event {
-					Notice::CameraAvailable(available) => live.camera_negotiated = available,
 					Notice::TransportReady(revision) => {
 						command = live
 							.negotiation
@@ -1459,7 +1401,7 @@ impl Voice {
 		let command = if let Some(error) = failure {
 			self.fail_or_rejoin(state, error)
 		} else {
-			command.or_else(|| self.poll_camera(state, ui, ctx))
+			command
 		};
 		if command.is_some() {
 			return command;
@@ -1588,296 +1530,6 @@ impl Voice {
 		};
 		ctx.request_repaint_after(Duration::from_millis(50));
 	}
-
-	fn poll_camera_test(&mut self, state: &State, ui: &mut ui::MessagingUi, ctx: &egui::Context) {
-		let in_call = state.voice.active.is_some() || self.pending.is_some() || self.live.is_some();
-		ui.camera_test_available =
-			!state.demo && ui.voice_available && discord_voice::camera::SUPPORTED && !in_call;
-		ui.camera_test_blocked = if in_call {
-			"The preview is off during a call. Turn on your camera in the call to see it here."
-		} else {
-			""
-		};
-		if !ui.camera_test_available || !ui.voice_settings_open() {
-			ui.camera_test_requested = false;
-			ui.camera_test_status = "";
-		}
-		if let Some(preview) = &self.camera_test {
-			if preview.device != ui.voice_camera_device
-				|| preview.camera.frame_rate() != ui.voice_camera_rate
-			{
-				ui.camera_test_requested = false;
-				ui.camera_test_status = "";
-				ui.toasts.push(
-					ui::design::Level::Info,
-					"Camera settings changed. Click Preview camera to use them.",
-				);
-			} else if let Some(error) = preview.camera.error() {
-				ui.camera_test_requested = false;
-				ui.camera_test_status = "";
-				ui.toasts.push(ui::design::Level::Error, error);
-			}
-		}
-		if !ui.camera_test_requested {
-			self.camera_test = None;
-			ui.camera_test_texture = None;
-			return;
-		}
-		if self.camera_test.is_none() {
-			let picture = Arc::new(std::sync::Mutex::new(None));
-			let frames = picture.clone();
-			let wake = ctx.clone();
-			// No transport sender is captured: these frames can only reach the settings texture.
-			let on_frame = Arc::new(move |frame: discord_voice::camera::Frame| {
-				if let Ok(mut slot) = frames.try_lock()
-					&& store_camera_frame(&mut slot, &frame.rgb)
-				{
-					wake.request_repaint();
-				}
-			});
-			let wake = ctx.clone();
-			match discord_voice::camera::Camera::start_with_frame_rate(
-				ui.voice_camera_device.clone(),
-				ui.voice_camera_rate,
-				on_frame,
-				Arc::new(move || wake.request_repaint()),
-			) {
-				Ok(camera) => {
-					self.camera_test = Some(CameraTest {
-						camera,
-						device: ui.voice_camera_device.clone(),
-						picture,
-					});
-					ui.camera_test_status = "Opening camera…";
-				}
-				Err(error) => {
-					ui.camera_test_requested = false;
-					ui.camera_test_status = "";
-					ui.toasts.push(ui::design::Level::Error, error);
-					return;
-				}
-			}
-		}
-		let image = self.camera_test.as_ref().and_then(|preview| {
-			let mut slot = preview.picture.try_lock().ok()?;
-			let (image, dirty) = slot.as_mut()?;
-			std::mem::take(dirty).then(|| image.clone())
-		});
-		if let Some(image) = image {
-			if let Some(texture) = &mut ui.camera_test_texture {
-				texture.set(image, egui::TextureOptions::LINEAR);
-			} else {
-				ui.camera_test_texture =
-					Some(ctx.load_texture("settings-camera", image, egui::TextureOptions::LINEAR));
-			}
-			ui.camera_test_status = "Local camera preview · not shared";
-		}
-	}
-
-	fn poll_camera_devices(&mut self, demo: bool, ui: &mut ui::MessagingUi, ctx: &egui::Context) {
-		if demo {
-			ui.voice_refresh_cameras = false;
-			ui.voice_camera_devices_loading = false;
-			self.camera_scan = None;
-			return;
-		}
-		if std::mem::take(&mut ui.voice_refresh_cameras) && self.camera_scan.is_none() {
-			let (send, receive) = mpsc::sync_channel(1);
-			let wake = ctx.clone();
-			match std::thread::Builder::new()
-				.name("camera-devices".into())
-				.spawn(move || {
-					let result = std::panic::catch_unwind(discord_voice::camera::devices)
-						.unwrap_or(Err("Camera device discovery failed"));
-					let _ = send.send(result);
-					wake.request_repaint();
-				}) {
-				Ok(_) => {
-					self.camera_scan = Some(receive);
-					ui.voice_camera_devices_loading = true;
-					ui.voice_camera_device_status = "Looking for cameras…";
-				}
-				Err(_) => ui.voice_camera_device_status = "Could not start camera device discovery",
-			}
-		}
-		if let Some(scan) = &self.camera_scan {
-			match scan.try_recv() {
-				Ok(result) => {
-					ui.voice_camera_device_status = match result {
-						Ok(devices) => {
-							ui.voice_cameras = devices;
-							if ui.voice_cameras.is_empty() {
-								"No cameras found. Check the camera connection or virtual camera installation, then refresh."
-							} else {
-								"Cameras loaded"
-							}
-						}
-						Err(error) => error,
-					};
-					self.camera_scan = None;
-					ui.voice_camera_devices_loading = false;
-				}
-				Err(mpsc::TryRecvError::Disconnected) => {
-					ui.voice_camera_device_status = "Camera device discovery stopped";
-					ui.voice_camera_devices_loading = false;
-					self.camera_scan = None;
-				}
-				Err(mpsc::TryRecvError::Empty) => {}
-			}
-		}
-	}
-	fn poll_camera(
-		&mut self,
-		state: &mut State,
-		ui: &mut ui::MessagingUi,
-		ctx: &egui::Context,
-	) -> Option<Command> {
-		let supported = discord_voice::camera::SUPPORTED;
-		ui.voice_camera_available = supported
-			&& self
-				.live
-				.as_ref()
-				.is_some_and(|live| live.camera_negotiated);
-		let requested = state.voice.active.as_ref().is_some_and(|call| call.camera);
-		if requested && self.camera.is_some() && self.camera_device != ui.voice_camera_device {
-			self.stop_camera();
-			ui.voice_camera_preview = None;
-			ui.voice_camera_status = "";
-			ui.toasts.push(
-				ui::design::Level::Info,
-				"Camera device changed. Turn on the camera to use the selected device.",
-			);
-			return state.set_call_camera(false);
-		}
-		if requested
-			&& self.camera_preview.is_some()
-			&& self
-				.camera
-				.as_ref()
-				.is_some_and(|camera| camera.frame_rate() != ui.voice_camera_rate)
-		{
-			self.stop_camera();
-			self.camera_restart_deadline = Some(Instant::now() + Duration::from_secs(5));
-			ui.voice_camera_preview = None;
-			ui.voice_camera_status = "Updating camera frame rate…";
-			ctx.request_repaint_after(Duration::from_millis(50));
-			return None;
-		}
-		let preview_allowed = camera_preview_allowed(state);
-		let error = self.camera.as_ref().and_then(|camera| camera.error());
-		if !requested || !preview_allowed || !ui.voice_camera_available || error.is_some() {
-			self.stop_camera();
-			ui.voice_camera_preview = None;
-			if requested {
-				ui.voice_camera_status = "";
-				ui.toasts.push(
-					ui::design::Level::Error,
-					error.unwrap_or("Camera stopped; reconnect securely before turning it on"),
-				);
-				return state.set_call_camera(false);
-			}
-			return None;
-		}
-		if self.camera_preview.is_none() {
-			if self.camera.is_some() {
-				if self
-					.camera_restart_deadline
-					.is_some_and(|deadline| Instant::now() < deadline)
-				{
-					ctx.request_repaint_after(Duration::from_millis(50));
-					return None;
-				}
-				self.camera_restart_deadline = None;
-				ui.voice_camera_status = "";
-				ui.toasts.push(
-					ui::design::Level::Warning,
-					"Camera is still closing; try again shortly",
-				);
-				return state.set_call_camera(false);
-			}
-			self.camera_restart_deadline = None;
-			// An existing preview can survive a Gateway outage, but a new capture must wait.
-			let call = state.voice.active.as_ref()?;
-			if !state.can_camera(call.channel) {
-				return None;
-			}
-			let live = self.live.as_ref()?;
-			self.camera_generation = self.camera_generation.checked_add(1).unwrap_or(1);
-			let generation = self.camera_generation;
-			let send = live.camera_frames.clone();
-			let receive = std::sync::Arc::new(std::sync::Mutex::new(None));
-			let preview = receive.clone();
-			let start = live.camera_clock;
-			let wake = ctx.clone();
-			// Numbers every encoded picture, so the transport sees any picture lost on the way.
-			let sequence = std::sync::atomic::AtomicU64::new(0);
-			let on_frame = std::sync::Arc::new(move |frame: discord_voice::camera::Frame| {
-				// Held or dropped pictures carry no H264 but still refresh the local preview.
-				let data = frame.h264;
-				if !data.is_empty() {
-					let sequence = sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-					if data.len() <= discord_voice::camera_video::MAX_FRAME_BYTES {
-						let _ = send.try_send(discord_voice::camera_video::Frame {
-							generation,
-							sequence,
-							keyframe: frame.keyframe,
-							timestamp: (start.elapsed().as_micros() * 90 / 1000) as u32,
-							data,
-						});
-					}
-				}
-				if let Ok(mut slot) = preview.try_lock()
-					&& store_camera_frame(&mut slot, &frame.rgb)
-				{
-					wake.request_repaint();
-				}
-			});
-			let wake = ctx.clone();
-			match discord_voice::camera::Camera::start_with_frame_rate(
-				ui.voice_camera_device.clone(),
-				ui.voice_camera_rate,
-				on_frame,
-				std::sync::Arc::new(move || wake.request_repaint()),
-			) {
-				Ok(camera) => {
-					self.camera_device = ui.voice_camera_device.clone();
-					self.camera = Some(camera);
-					self.camera_preview = Some(receive);
-					ui.voice_camera_status = "Opening camera…";
-					live.controls.send_modify(|controls| {
-						controls.camera_rate = ui.voice_camera_rate;
-						controls.camera = generation;
-					});
-				}
-				Err(error) => {
-					ui.voice_camera_status = "";
-					ui.toasts.push(ui::design::Level::Error, error);
-					return state.set_call_camera(false);
-				}
-			}
-		}
-		let image = self.camera_preview.as_ref().and_then(|preview| {
-			let mut preview = preview.try_lock().ok()?;
-			let (image, dirty) = preview.as_mut()?;
-			std::mem::take(dirty).then(|| image.clone())
-		});
-		if let Some(image) = image {
-			if let Some(texture) = &mut ui.voice_camera_preview {
-				texture.set(image, egui::TextureOptions::LINEAR);
-			} else {
-				ui.voice_camera_preview =
-					Some(ctx.load_texture("local-camera", image, egui::TextureOptions::LINEAR));
-				let cue = model::notification_preferences::Sound::CameraOn;
-				if ui.notification_options.allows(cue) {
-					ui.notification_preview = Some(cue);
-					ctx.request_repaint();
-				}
-			}
-			// The local tile is the confirmation; no lingering status line.
-			ui.voice_camera_status = "";
-		}
-		None
-	}
 	fn start_media(
 		&mut self,
 		runtime: &Runtime,
@@ -1888,9 +1540,6 @@ impl Voice {
 		input_enabled: bool,
 	) -> Result<(), &'static str> {
 		let (capture_send, capture) = mpsc::sync_channel(8);
-		// A few pictures of slack: every predicted picture lost here costs a keyframe.
-		let (camera_frames, camera_receive) =
-			mpsc::sync_channel(discord_voice::camera_video::MAX_QUEUED_FRAMES);
 		let (stream_audio, stream_audio_receive) = mpsc::sync_channel(8);
 		let (playback, playback_receive) = mpsc::sync_channel(8);
 		let (send, events) = mpsc::sync_channel(8);
@@ -1927,8 +1576,6 @@ impl Voice {
 				.sensitivity_db
 				.unwrap_or(-70),
 			muted: listen_only || ui.voice_push_to_talk,
-			camera: 0,
-			camera_rate: ui.voice_camera_rate,
 			deafened: false,
 			user_volumes: ui.voice_user_volumes(),
 			stream_volume: ui.voice_stream_volume(),
@@ -1987,17 +1634,11 @@ impl Voice {
 				capture,
 				playback,
 				control_receive,
-				if discord_voice::camera::SUPPORTED {
-					Some(camera_receive)
-				} else {
-					None
-				},
 				Some(sink),
 				Some(stream_audio_receive),
 				move |event| {
 					let notice = match event {
 						Status::TransportReady => Notice::TransportReady(negotiation_revision),
-						Status::CameraAvailable(available) => Notice::CameraAvailable(available),
 						Status::Connecting => Notice::Progress(Phase::ConnectingTransport),
 						Status::Discovering => Notice::Progress(Phase::Discovering),
 						Status::Securing => Notice::Progress(Phase::Securing),
@@ -2058,9 +1699,6 @@ impl Voice {
 			task,
 			devices,
 			device_deadline: None,
-			camera_frames,
-			camera_negotiated: false,
-			camera_clock: Instant::now(),
 			remote_video,
 			stream_audio,
 			moved: None,
@@ -2074,16 +1712,6 @@ impl Drop for Voice {
 	fn drop(&mut self) {
 		self.stop();
 	}
-}
-
-// A peer joining/leaving rekeys media without revoking the local camera gesture.
-pub(crate) fn camera_preview_allowed(state: &State) -> bool {
-	state.voice.active.as_ref().is_some_and(|call| {
-		(matches!(call.phase, Phase::Connected | Phase::Waiting)
-			|| (call.connected_at.is_some()
-				&& matches!(call.phase, Phase::Securing | Phase::OpeningAudio)))
-			&& state.has_camera_access(call.channel)
-	})
 }
 
 /// Device-free check of preview rendering and the guards that prevent automatic capture.
@@ -2121,35 +1749,6 @@ pub fn debug_mic_preview_check() {
 		}
 	}
 	assert!(!view.voice_preview_requested);
-	assert!(!view.camera_test_requested);
-	let mut camera_host = Voice::default();
-	view.camera_test_requested = true;
-	camera_host.poll_camera_test(&state, &mut view, &ctx);
-	assert!(!view.camera_test_requested && camera_host.camera_test.is_none());
-	state.demo = false;
-	view.preview_settings("appearance");
-	view.camera_test_requested = true;
-	camera_host.poll_camera_test(&state, &mut view, &ctx);
-	assert!(!view.camera_test_requested && camera_host.camera_test.is_none());
-	state.demo = true;
-	view.preview_settings("voice");
-	let legacy: local_store::AppPreferences =
-		serde_json::from_str(r#"{"voice_noise_suppression":true}"#).unwrap();
-	let mut preferences = crate::app_settings::Settings {
-		current: legacy,
-		..Default::default()
-	};
-	preferences.apply(&mut view);
-	assert_eq!(
-		view.voice_processing.effective().suppression,
-		model::voice_settings::NoiseSuppression::RnNoise
-	);
-	view.voice_processing.custom.sensitivity_db = Some(-63);
-	preferences.observe(&view);
-	let saved = serde_json::to_string(&preferences.current).unwrap();
-	let restored: local_store::AppPreferences = serde_json::from_str(&saved).unwrap();
-	assert_eq!(restored.voice_processing, Some(view.voice_processing));
-	assert!(restored.is_valid());
 	let mut voice = Voice::default();
 	view.voice_preview_requested = true;
 	voice.poll_mic_preview(&state, &mut view, &ctx);
@@ -2160,7 +1759,7 @@ pub fn debug_mic_preview_check() {
 	voice.poll_mic_preview(&state, &mut view, &ctx);
 	assert!(!view.voice_preview_requested && voice.mic_preview.is_none());
 	println!(
-		"Mic/camera preview debug check passed: settings render, opening settings never starts capture, demo and closed-page guards stop requests. No audio devices opened."
+		"Mic preview debug check passed: settings render, opening settings never starts capture, demo and closed-page guards stop requests. No audio devices opened."
 	);
 }
 
@@ -2248,8 +1847,35 @@ pub fn debug_call_cues_check() {
 		cues.poll(true, true, owner.user, &[owner, streaming_peer]),
 		None
 	);
+	// Another participant turning on their camera is announced once; owner and initial cameras are not.
+	let mut camera_peer = peer;
+	camera_peer.video = true;
+	let mut camera_owner = owner;
+	camera_owner.video = true;
+	assert_eq!(
+		cues.poll(true, true, owner.user, &[camera_owner, peer]),
+		None
+	);
+	assert_eq!(
+		cues.poll(true, true, owner.user, &[owner, camera_peer]),
+		Some(Sound::CameraOn)
+	);
+	assert_eq!(
+		cues.poll(true, true, owner.user, &[owner, camera_peer]),
+		None
+	);
+	assert_eq!(cues.poll(true, true, owner.user, &[owner, peer]), None);
+	assert_eq!(cues.poll(true, false, owner.user, &[]), None);
+	assert_eq!(
+		cues.poll(true, true, owner.user, &[owner, camera_peer]),
+		None
+	);
 	assert_eq!(
 		CallCues::default().poll(true, true, owner.user, &[owner, streaming_peer]),
+		Some(Sound::UserJoin)
+	);
+	assert_eq!(
+		CallCues::default().poll(true, true, owner.user, &[owner, camera_peer]),
 		Some(Sound::UserJoin)
 	);
 	assert_eq!(
@@ -2314,129 +1940,6 @@ mod tests {
 		assert_eq!(pictures[0].1.data.as_ptr(), planes);
 		assert_eq!((pictures[0].1.width, pictures[0].1.data.len()), (1, 4));
 		assert!(!store_remote_frame(&mut pictures, frame(&[16], 1)));
-	}
-
-	#[test]
-	#[allow(clippy::field_reassign_with_default)] // MessagingUi has private fields in another crate.
-	fn camera_discovery_updates_selection_without_starting_capture_and_demo_does_not_scan() {
-		let mut voice = Voice::default();
-		let mut ui = ui::MessagingUi::default();
-		ui.voice_refresh_cameras = true;
-		let ctx = egui::Context::default();
-		voice.poll_camera_devices(true, &mut ui, &ctx);
-		assert!(voice.camera_scan.is_none() && !ui.voice_refresh_cameras);
-		let (send, receive) = mpsc::sync_channel(1);
-		voice.camera_scan = Some(receive);
-		ui.voice_camera_devices_loading = true;
-		ui.voice_camera_device = Some("dshow:second".into());
-		send.send(Ok(vec![
-			("dshow:first".into(), "First camera".into()),
-			("dshow:second".into(), "Second camera".into()),
-		]))
-		.unwrap();
-		voice.poll_camera_devices(false, &mut ui, &ctx);
-		assert_eq!(ui.voice_cameras.len(), 2);
-		assert_eq!(ui.voice_camera_device.as_deref(), Some("dshow:second"));
-		assert!(!ui.voice_camera_devices_loading);
-		assert!(voice.camera.is_none() && voice.camera_scan.is_none());
-		let (send, receive) = mpsc::sync_channel(1);
-		voice.camera_scan = Some(receive);
-		send.send(Ok(vec![])).unwrap();
-		voice.poll_camera_devices(true, &mut ui, &ctx);
-		assert_eq!(
-			ui.voice_cameras.len(),
-			2,
-			"Demo must not consume a real device scan"
-		);
-		assert!(voice.camera_scan.is_none());
-	}
-	#[test]
-	fn local_camera_survives_peer_rekeys_but_requires_join_and_permission() {
-		for mut state in [
-			test_support::call_demo_state(),
-			test_support::voice_demo_state(),
-		] {
-			state.demo = false;
-			let mut role = state.permissions.guilds[&Id(10)].roles.as_ref().unwrap()[0].clone();
-			role.bits |= model::permissions::STREAM;
-			state.apply(client_core::Envelope {
-				generation: state.generation,
-				event: Event::Permissions(client_core::permissions::Event::Role {
-					guild: Id(10),
-					role,
-				}),
-			});
-			for phase in [
-				Phase::Waiting,
-				Phase::Securing,
-				Phase::OpeningAudio,
-				Phase::Connected,
-				Phase::Waiting,
-			] {
-				state.voice.active.as_mut().unwrap().phase = phase;
-				assert!(
-					camera_preview_allowed(&state),
-					"phase={phase:?}, channel={:?}, can_call={}, permission={:?}",
-					state.voice.active.as_ref().unwrap().channel,
-					state.can_call(state.voice.active.as_ref().unwrap().channel),
-					state.permission(
-						state.voice.active.as_ref().unwrap().channel,
-						model::permissions::STREAM
-					)
-				);
-			}
-			let channel = state.voice.active.as_ref().unwrap().channel;
-			state.voice.active.as_mut().unwrap().camera = true;
-			state.apply(client_core::Envelope {
-				generation: state.generation,
-				event: Event::Disconnected,
-			});
-			assert!(!state.gateway_connected);
-			assert!(state.voice.active.as_ref().unwrap().camera);
-			assert!(state.has_camera_access(channel));
-			assert!(!state.can_camera(channel));
-			assert!(camera_preview_allowed(&state));
-			state.apply(client_core::Envelope {
-				generation: state.generation,
-				event: Event::Resumed,
-			});
-			assert!(state.gateway_connected);
-			assert!(state.can_camera(channel));
-			assert!(camera_preview_allowed(&state));
-			state.voice.active.as_mut().unwrap().connected_at = None;
-			for phase in [
-				Phase::Connecting,
-				Phase::Securing,
-				Phase::OpeningAudio,
-				Phase::Failed,
-			] {
-				state.voice.active.as_mut().unwrap().phase = phase;
-				assert!(!camera_preview_allowed(&state));
-			}
-			state.voice.active.as_mut().unwrap().phase = Phase::Waiting;
-			state.demo = true;
-			assert!(!camera_preview_allowed(&state));
-			state.demo = false;
-			state.auth = client_core::auth::AuthState::Expired;
-			assert!(!camera_preview_allowed(&state));
-			state.auth = client_core::auth::AuthState::Authenticated;
-			if state.voice.active.as_ref().unwrap().guild.is_some() {
-				let mut revoked_role =
-					state.permissions.guilds[&Id(10)].roles.as_ref().unwrap()[0].clone();
-				revoked_role.bits &= !model::permissions::STREAM;
-				state.apply(client_core::Envelope {
-					generation: state.generation,
-					event: Event::Permissions(client_core::permissions::Event::Role {
-						guild: Id(10),
-						role: revoked_role,
-					}),
-				});
-				assert!(!state.has_camera_access(channel));
-				assert!(!camera_preview_allowed(&state));
-			}
-			state.voice.active = None;
-			assert!(!camera_preview_allowed(&state));
-		}
 	}
 
 	#[test]
@@ -2591,7 +2094,6 @@ mod tests {
 			attempt: 2,
 			at: Some(Instant::now() + REJOIN_DELAYS[1]),
 			recovered: None,
-			camera: false,
 			departed: false,
 			departure_confirmed: false,
 		});
@@ -2632,15 +2134,10 @@ mod tests {
 			attempt: 1,
 			at: Some(Instant::now()),
 			recovered: None,
-			camera: false,
 			departed: false,
 			departure_confirmed: false,
 		});
-		let command = manager.poll_rejoin(
-			&mut state,
-			&ui::MessagingUi::default(),
-			&egui::Context::default(),
-		);
+		let command = manager.poll_rejoin(&mut state, &egui::Context::default());
 		assert!(
 			matches!(command, Some(Command::Voice(voice::Command::Leave { channel: Id(25), request: left })) if left == request)
 		);
@@ -2661,7 +2158,6 @@ mod tests {
 			attempt: 3,
 			at: None,
 			recovered: None,
-			camera: false,
 			departed: true,
 			departure_confirmed: true,
 		});
@@ -2696,7 +2192,6 @@ mod tests {
 			attempt: voice::MAX_REJOIN_ATTEMPTS,
 			at: None,
 			recovered: None,
-			camera: false,
 			departed: true,
 			departure_confirmed: true,
 		});
@@ -2726,7 +2221,6 @@ mod tests {
 			attempt: 1,
 			at: Some(Instant::now()),
 			recovered: None,
-			camera: false,
 			departed: true,
 			departure_confirmed: true,
 		});
@@ -2742,7 +2236,7 @@ mod tests {
 				}))
 			)
 		};
-		assert!(is_join(&manager.poll_rejoin(&mut state, &ui, &context)));
+		assert!(is_join(&manager.poll_rejoin(&mut state, &context)));
 		manager.begin(&state, false).unwrap();
 		// The gateway drops before Discord answers the join: that answer is lost.
 		state.gateway_connected = false;
@@ -2799,11 +2293,9 @@ mod tests {
 			attempt: 2,
 			at: None,
 			recovered: Some(stable_since),
-			camera: false,
 			departed: true,
 			departure_confirmed: true,
 		});
-		let ui = ui::MessagingUi::default();
 		let context = egui::Context::default();
 		// A later socket resume interrupts the recovered call: the timer restarts.
 		state.apply_voice(voice::Event::Progress {
@@ -2811,7 +2303,7 @@ mod tests {
 			request,
 			phase: Phase::Securing,
 		});
-		assert!(manager.poll_rejoin(&mut state, &ui, &context).is_none());
+		assert!(manager.poll_rejoin(&mut state, &context).is_none());
 		let rejoin = manager
 			.rejoin
 			.as_ref()
@@ -2823,10 +2315,10 @@ mod tests {
 			request,
 			phase: Phase::Connected,
 		});
-		assert!(manager.poll_rejoin(&mut state, &ui, &context).is_none());
+		assert!(manager.poll_rejoin(&mut state, &context).is_none());
 		assert!(manager.rejoin.as_ref().unwrap().recovered.is_some());
 		manager.rejoin.as_mut().unwrap().recovered = Some(stable_since);
-		assert!(manager.poll_rejoin(&mut state, &ui, &context).is_none());
+		assert!(manager.poll_rejoin(&mut state, &context).is_none());
 		assert!(
 			manager.rejoin.is_none(),
 			"stable long enough renews the budget"
@@ -3084,7 +2576,6 @@ mod tests {
 		let (_notices, events) = mpsc::sync_channel(8);
 		let (_speaking, speakers) = watch::channel([0; 64]);
 		let (_latency, latency) = watch::channel(ui::VoiceLatency::default());
-		let (camera_frames, _camera_frames) = mpsc::sync_channel(1);
 		let (stream_audio, _stream_audio) = mpsc::sync_channel(8);
 		manager.live = Some(Live {
 			generation: pending.generation,
@@ -3111,9 +2602,6 @@ mod tests {
 			task,
 			devices: Devices::default(),
 			device_deadline: None,
-			camera_frames,
-			camera_negotiated: false,
-			camera_clock: Instant::now(),
 			remote_video: Arc::new(std::sync::Mutex::new(Vec::new())),
 			stream_audio,
 		});

@@ -333,10 +333,7 @@ pub(super) fn run(
 								)
 							};
 							encoder_diagnostics.get_or_insert_with(|| {
-								crate::diagnostics::EncoderRegistration::new(
-									true,
-									mode != Mode::Software,
-								)
+								crate::diagnostics::EncoderRegistration::new(mode != Mode::Software)
 							});
 							if !data.is_empty() && (!waiting_keyframe || is_keyframe) {
 								let frame = EncodedFrame {

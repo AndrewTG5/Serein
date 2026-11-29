@@ -854,7 +854,6 @@ pub fn voice_demo_state() -> State {
 	// Fern streams in the fixture so the LIVE pill and watch action render offline.
 	state.voice.roster[2].participant.streaming = true;
 	state.voice.active = Some(Call {
-		camera: false,
 		watching: None,
 		channel: Id(25),
 		guild: Some(Id(10)),
@@ -898,7 +897,6 @@ pub fn call_demo_state() -> State {
 		streaming: false,
 	};
 	state.voice.active = Some(Call {
-		camera: false,
 		watching: None,
 		channel: Id(22),
 		guild: None,

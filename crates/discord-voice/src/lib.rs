@@ -1,7 +1,6 @@
 //! Discord DM and guild voice media. No bot manager, relay, recording, or key persistence.
 mod activity;
 pub mod audio;
-pub mod camera;
 mod capture;
 mod crypto;
 mod diagnostics;
@@ -18,9 +17,7 @@ mod transport_feedback;
 mod video;
 mod video_av1;
 mod video_codec;
-// Linux has no shared hardware encoder, but the camera's GStreamer encoder still takes the
-// same configuration, so the facade is compiled on every supported platform.
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(target_os = "windows")]
 mod video_encode;
 mod video_feedback;
 mod video_hevc;
@@ -30,7 +27,6 @@ mod video_sps;
 pub use crypto::Identity;
 pub use transport::{DISCONNECTED_BY_DISCORD, run, run_stream, run_with_identity, watch_stream};
 pub use video_receive::{RemoteFrame, VideoSink};
-pub mod camera_video;
 
 pub use presentation::{PlaybackFrame, Presentation};
 
@@ -40,9 +36,6 @@ pub struct Controls {
 	pub muted: bool,
 	/// Local indicator threshold; independent of received participants.
 	pub activity_threshold_db: i16,
-	/// Zero means off; a new value invalidates frames from the previous camera instance.
-	pub camera: u64,
-	pub camera_rate: model::voice_settings::CameraFrameRate,
 	pub deafened: bool,
 	/// Session-only playback percentages (0–200); zero user IDs are unused.
 	pub user_volumes: [(u64, u16); 64],
@@ -54,8 +47,6 @@ impl Default for Controls {
 		Self {
 			muted: false,
 			activity_threshold_db: -45,
-			camera: 0,
-			camera_rate: model::voice_settings::CameraFrameRate::default(),
 			deafened: false,
 			user_volumes: [(0, 100); 64],
 			stream_volume: 100,
@@ -66,7 +57,6 @@ pub enum Status {
 	Connecting,
 	Discovering,
 	TransportReady,
-	CameraAvailable(bool),
 	Securing,
 	WaitingForPeer,
 	Ready {

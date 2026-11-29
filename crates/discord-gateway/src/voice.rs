@@ -50,10 +50,9 @@ pub(super) struct Calls {
 	negotiation_server: Option<(Secret, Option<String>)>,
 	muted: bool,
 	deafened: bool,
-	camera: bool,
-	/// Last `(self_mute, self_deaf, self_video)` handed to the wire, and when.
+	/// Last `(self_mute, self_deaf)` handed to the wire, and when.
 	/// The socket owner rolls this back with `state_send_failed` if sending fails.
-	sent_state: Option<((bool, bool, bool), Instant)>,
+	sent_state: Option<((bool, bool), Instant)>,
 	/// A coalesced mute/deafen change is sent when this passes; only the newest state goes out.
 	pub(super) state_deadline: Option<Instant>,
 	departing: Option<(Id, u64)>,
@@ -88,7 +87,6 @@ impl Calls {
 		self.session_confirmed = false;
 		self.muted = false;
 		self.deafened = false;
-		self.camera = false;
 		self.sent_state = None;
 		self.state_deadline = None;
 		self.departing = None;
@@ -109,7 +107,6 @@ impl Calls {
 			self.session_confirmed = false;
 			self.stream = None;
 			self.watch = None;
-			self.camera = false;
 		}
 	}
 	pub(super) fn has_call(&self) -> bool {
@@ -335,7 +332,6 @@ impl Calls {
 				self.session_confirmed = false;
 				self.muted = mute || deaf;
 				self.deafened = deaf;
-				self.camera = false;
 				(Some(channel), guild)
 			}
 			Command::AbandonSession { channel, request } => {
@@ -347,7 +343,6 @@ impl Calls {
 					self.session_confirmed = false;
 					self.stream = None;
 					self.watch = None;
-					self.camera = false;
 				}
 				return Ok(None);
 			}
@@ -375,7 +370,6 @@ impl Calls {
 				self.watch = None;
 				self.muted = true;
 				self.deafened = true;
-				self.camera = false;
 				(None, self.active_guild)
 			}
 			Command::SetMute {
@@ -394,7 +388,7 @@ impl Calls {
 				self.deafened = deaf;
 				// Idempotent against what Discord already has; a burst waits for the window.
 				match self.sent_state {
-					Some((sent, _)) if sent == (self.muted, self.deafened, self.camera) => {
+					Some((sent, _)) if sent == (self.muted, self.deafened) => {
 						self.state_deadline = None;
 						return Ok(None);
 					}
@@ -404,20 +398,6 @@ impl Calls {
 					}
 					_ => {}
 				}
-				(Some(channel), self.active_guild)
-			}
-			Command::SetCamera {
-				channel,
-				request,
-				enabled,
-			} => {
-				if self.active != Some((channel, request)) {
-					return Ok(None);
-				}
-				if enabled && self.allowed.get(&channel) != Some(&self.active_guild) {
-					return Err(Failure::Forbidden);
-				}
-				self.camera = enabled;
 				(Some(channel), self.active_guild)
 			}
 			Command::ConfirmSession { .. }
@@ -432,9 +412,9 @@ impl Calls {
 		Ok(Some(self.state_frame(channel, guild)))
 	}
 	fn state_frame(&mut self, channel: Option<Id>, guild: Option<Id>) -> Frame {
-		self.sent_state = Some(((self.muted, self.deafened, self.camera), Instant::now()));
+		self.sent_state = Some(((self.muted, self.deafened), Instant::now()));
 		self.state_deadline = None;
-		Frame::Text(json!({"op":4,"d":{"guild_id":guild,"channel_id":channel,"self_mute":self.muted,"self_deaf":self.deafened,"self_video":self.camera}}).to_string().into())
+		Frame::Text(json!({"op":4,"d":{"guild_id":guild,"channel_id":channel,"self_mute":self.muted,"self_deaf":self.deafened,"self_video":false}}).to_string().into())
 	}
 	/// Preserve a failed active-call update for the next resumed socket. A fresh READY
 	/// clears this together with the old call, so it never causes an automatic rejoin.
@@ -449,7 +429,7 @@ impl Calls {
 		if self.allowed.get(&channel) != Some(&self.active_guild)
 			|| self
 				.sent_state
-				.is_some_and(|(sent, _)| sent == (self.muted, self.deafened, self.camera))
+				.is_some_and(|(sent, _)| sent == (self.muted, self.deafened))
 		{
 			return None;
 		}
@@ -938,7 +918,6 @@ impl Calls {
 			self.active = Some((channel, request));
 			self.stream = None;
 			self.watch = None;
-			self.camera = false;
 			matches_active = true;
 			emit(Event::Voice(voice::Event::Moved {
 				from,
@@ -982,7 +961,6 @@ impl Calls {
 			self.session_confirmed = false;
 			self.stream = None;
 			self.watch = None;
-			self.camera = false;
 			emit(Event::Voice(voice::Event::TakenOver { channel, request }))?;
 		} else if let Some(session) = &secret
 			&& self
@@ -1025,7 +1003,6 @@ impl Calls {
 			self.session_confirmed = false;
 			self.stream = None;
 			self.watch = None;
-			self.camera = false;
 		}
 		Ok(())
 	}
@@ -1066,7 +1043,6 @@ impl Calls {
 						self.session_confirmed = false;
 						self.stream = None;
 						self.watch = None;
-						self.camera = false;
 					}
 					emit(Event::Voice(voice::Event::Deleted {
 						channel: call.channel_id,
@@ -1550,88 +1526,6 @@ mod tests {
 		}
 	}
 	#[test]
-	fn camera_controls_preserve_mute_and_reject_stale_or_revoked_enable() {
-		let mut calls = Calls::default();
-		let channel = Id(20);
-		calls.allowed.insert(channel, Some(Id(10)));
-		calls
-			.packet(Command::Join {
-				channel,
-				request: 1,
-				ring: false,
-				mute: false,
-				deaf: false,
-			})
-			.unwrap();
-		calls
-			.packet(Command::SetMute {
-				channel,
-				request: 1,
-				mute: true,
-				deaf: true,
-			})
-			.unwrap();
-		let Frame::Text(frame) = calls
-			.packet(Command::SetCamera {
-				channel,
-				request: 1,
-				enabled: true,
-			})
-			.unwrap()
-			.unwrap()
-		else {
-			panic!("voice state")
-		};
-		let value: serde_json::Value = serde_json::from_str(&frame).unwrap();
-		assert_eq!(value["d"]["self_video"], true);
-		assert_eq!(value["d"]["self_mute"], true);
-		assert_eq!(value["d"]["self_deaf"], true);
-		// The camera update already carried the coalesced mute; repeating it sends nothing.
-		assert!(calls.state_deadline.is_none());
-		assert!(
-			calls
-				.packet(Command::SetMute {
-					channel,
-					request: 1,
-					mute: true,
-					deaf: true,
-				})
-				.unwrap()
-				.is_none()
-		);
-		assert!(
-			calls
-				.packet(Command::SetCamera {
-					channel,
-					request: 2,
-					enabled: false
-				})
-				.unwrap()
-				.is_none()
-		);
-		assert!(calls.camera);
-		calls.allowed.clear();
-		assert!(matches!(
-			calls.packet(Command::SetCamera {
-				channel,
-				request: 1,
-				enabled: true
-			}),
-			Err(Failure::Forbidden)
-		));
-		assert!(
-			calls
-				.packet(Command::SetCamera {
-					channel,
-					request: 1,
-					enabled: false
-				})
-				.unwrap()
-				.is_some()
-		);
-		assert!(!calls.camera);
-	}
-	#[test]
 	fn rapid_mute_toggles_coalesce_into_the_newest_voice_state() {
 		let mut calls = Calls::default();
 		let channel = Id(20);
@@ -1676,7 +1570,7 @@ mod tests {
 		assert_eq!(value["d"]["self_deaf"], true);
 		assert!(calls.flush_state().is_none());
 		// After the window, a single toggle goes out immediately.
-		calls.sent_state = Some(((true, true, false), Instant::now() - STATE_COALESCE));
+		calls.sent_state = Some(((true, true), Instant::now() - STATE_COALESCE));
 		let Some(Frame::Text(frame)) = set(&mut calls, false, false) else {
 			panic!("immediate voice state")
 		};

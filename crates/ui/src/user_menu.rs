@@ -796,7 +796,6 @@ mod tests {
 					muted: true,
 					deafened: true,
 					participants: vec![],
-					camera: false,
 					watching: None,
 					error: None,
 					reconnecting: None,

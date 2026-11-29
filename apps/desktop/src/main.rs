@@ -5,8 +5,6 @@ mod app_settings;
 mod audio;
 mod avatars;
 mod cache;
-#[cfg(all(debug_assertions, feature = "demo"))]
-mod camera_gateway_demo;
 mod captcha;
 #[cfg(feature = "demo")]
 mod channel_demo;
@@ -65,46 +63,6 @@ use zeroize::Zeroizing;
 
 /// Run explicit offline checks before native startup, or launch the configured desktop client.
 fn main() -> eframe::Result {
-	let camera_gateway_check = std::env::args().any(|arg| arg == "--demo-check-camera-gateway");
-	let camera_gateway_capture = std::env::args().any(|arg| {
-		arg == "--demo-camera-gateway-evidence"
-			|| arg.starts_with("--demo-camera-gateway-evidence=")
-	});
-	if camera_gateway_check || camera_gateway_capture {
-		let args: Vec<String> = std::env::args().collect();
-		if !args.iter().any(|arg| arg == "--demo") {
-			eprintln!(
-				"Camera Gateway evidence requires --demo; no application startup was attempted."
-			);
-			std::process::exit(2);
-		}
-		#[cfg(all(debug_assertions, feature = "demo"))]
-		{
-			if camera_gateway_check && camera_gateway_capture {
-				eprintln!("Choose either the offline check or native evidence capture.");
-				std::process::exit(2);
-			}
-			if camera_gateway_check {
-				camera_gateway_demo::check();
-				return Ok(());
-			}
-			let output = args
-				.iter()
-				.find_map(|arg| arg.strip_prefix("--demo-camera-gateway-evidence="))
-				.filter(|path| !path.is_empty())
-				.map(std::path::PathBuf::from)
-				.unwrap_or_else(|| {
-					eprintln!("Evidence output path must not be empty.");
-					std::process::exit(2);
-				});
-			return camera_gateway_demo::capture(output);
-		}
-		#[cfg(not(all(debug_assertions, feature = "demo")))]
-		{
-			eprintln!("Camera Gateway evidence requires a debug build with --features demo.");
-			std::process::exit(2);
-		}
-	}
 	platform::memory::tune_allocator();
 	#[cfg(all(debug_assertions, feature = "demo"))]
 	if std::env::args().any(|arg| arg == "--demo")
@@ -3066,17 +3024,8 @@ impl Desktop {
 					return;
 				}
 			}
-			if matches!(
-				control,
-				client_core::voice::Command::SetCamera { enabled: false, .. }
-			) {
-				self.voice.stop_camera();
-				self.messaging.voice_camera_preview = None;
-			}
 			if matches!(control, client_core::voice::Command::Leave { .. }) {
 				self.voice.hang_up(&self.state);
-				self.messaging.camera_test_requested = false;
-				self.messaging.camera_test_texture = None;
 			}
 		}
 		if matches!(
@@ -4826,8 +4775,6 @@ impl Desktop {
 			self.pending_save = None;
 			self.pending_account_save = None;
 			self.voice.stop();
-			self.messaging.camera_test_requested = false;
-			self.messaging.camera_test_texture = None;
 			// The transport is gone whatever the failure: a stop that does not end the session
 			// in shared state must still stop reporting a connected Gateway.
 			if !failure.ends_session() {

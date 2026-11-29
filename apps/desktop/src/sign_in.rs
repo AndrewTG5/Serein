@@ -36,8 +36,6 @@ impl Desktop {
 		}
 		self.credential_status = "";
 		self.voice.stop();
-		self.messaging.camera_test_requested = false;
-		self.messaging.camera_test_texture = None;
 		self.state
 			.disconnect_voice("Discord login session changed; start a new call");
 		self.uploads.cancel();
@@ -120,8 +118,6 @@ impl Desktop {
 		self.video.stop();
 		self.video.cancel_posters();
 		self.voice.stop();
-		self.messaging.camera_test_requested = false;
-		self.messaging.camera_test_texture = None;
 		let was_demo = self.state.demo;
 		self.clear_avatars(ctx);
 		self.login = None;

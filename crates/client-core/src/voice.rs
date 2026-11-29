@@ -131,7 +131,6 @@ pub struct Call {
 	pub muted: bool,
 	pub deafened: bool,
 	pub participants: Vec<Participant>,
-	pub camera: bool,
 	/// Participant whose screen share this device explicitly chose to watch.
 	pub watching: Option<Id>,
 	pub error: Option<&'static str>,
@@ -263,11 +262,6 @@ pub enum Command {
 		channel: Id,
 		request: u64,
 		stream_request: u64,
-	},
-	SetCamera {
-		channel: Id,
-		request: u64,
-		enabled: bool,
 	},
 	WatchStream {
 		channel: Id,
@@ -577,17 +571,6 @@ impl ClientState {
 					|| c.recipients.iter().any(|recipient| recipient.id == user))
 		})
 	}
-	pub fn can_camera(&self, channel: Id) -> bool {
-		self.gateway_connected && self.has_camera_access(channel)
-	}
-	/// Whether an already-established local camera remains permitted to capture media.
-	/// New camera activation must still use `can_camera`, which also requires a live Gateway.
-	pub fn has_camera_access(&self, channel: Id) -> bool {
-		!self.demo
-			&& self.auth == AuthState::Authenticated
-			&& self.has_voice_access(channel)
-			&& self.permission(channel, model::permissions::STREAM) == Some(true)
-	}
 	pub fn start_call(&mut self, channel: Id, ring: bool) -> Option<crate::Command> {
 		self.start_call_with_mute(channel, ring, false, false)
 	}
@@ -662,7 +645,6 @@ impl ClientState {
 			phase: Phase::Connecting,
 			muted,
 			deafened,
-			camera: false,
 			watching: None,
 			participants,
 			error: None,
@@ -687,7 +669,6 @@ impl ClientState {
 			&& call.phase != Phase::Failed
 		{
 			call.phase = Phase::Connecting;
-			call.camera = false;
 			call.watching = None;
 			call.reconnecting = Some((attempt, reason));
 		}
@@ -782,23 +763,6 @@ impl ClientState {
 			channel: self.voice.incoming.take()?,
 		}))
 	}
-	pub fn set_call_camera(&mut self, enabled: bool) -> Option<crate::Command> {
-		let call = self.voice.active.as_ref()?;
-		if call.camera == enabled
-			|| (enabled
-				&& (!matches!(call.phase, Phase::Connected | Phase::Waiting)
-					|| !self.can_camera(call.channel)))
-		{
-			return None;
-		}
-		let call = self.voice.active.as_mut()?;
-		call.camera = enabled;
-		Some(crate::Command::Voice(Command::SetCamera {
-			channel: call.channel,
-			request: call.request,
-			enabled,
-		}))
-	}
 	/// Choose one streaming participant of the connected call to watch. Nothing connects
 	/// until the desktop negotiates the stream; `None` when the choice is not possible.
 	pub fn watch_stream(&mut self, streamer: Id) -> Option<()> {
@@ -878,7 +842,6 @@ impl ClientState {
 					call.channel = channel;
 					call.channel_started_at = None;
 					// Video belongs to the channel left behind; the microphone choice stays.
-					call.camera = false;
 					call.watching = None;
 					call.participants = participants;
 				}
@@ -1273,7 +1236,6 @@ impl ClientState {
 				{
 					self.voice.outgoing = None;
 					call.phase = Phase::Failed;
-					call.camera = false;
 					call.watching = None;
 					call.reconnecting = None;
 					call.error.get_or_insert(message);
@@ -1404,7 +1366,6 @@ impl ClientState {
 		self.voice.incoming = None;
 		if let Some(call) = &mut self.voice.active {
 			call.phase = Phase::Failed;
-			call.camera = false;
 			call.watching = None;
 			call.reconnecting = None;
 			call.error.get_or_insert(reason);
@@ -1899,8 +1860,6 @@ mod tests {
 			);
 			assert!(state.voice.active.as_ref().unwrap().muted);
 			state.voice.active.as_mut().unwrap().phase = Phase::Connected;
-			assert!(!state.can_camera(Id(21)));
-			assert!(state.set_call_camera(true).is_none());
 			assert!(matches!(
 				state.set_call_mute(false, false),
 				Some(crate::Command::Voice(Command::SetMute { mute: true, .. }))
@@ -1915,7 +1874,6 @@ mod tests {
 				.unwrap()[0]
 				.bits |= p::SPEAK | p::STREAM;
 			state.permissions.clear_cache();
-			assert!(state.set_call_camera(true).is_some());
 			assert!(matches!(
 				state.set_call_mute(false, false),
 				Some(crate::Command::Voice(Command::SetMute { mute: false, .. }))
@@ -1931,8 +1889,6 @@ mod tests {
 				.bits &= !p::CONNECT;
 			state.permissions.clear_cache();
 			assert!(!state.can_call(Id(21)));
-			assert!(state.set_call_camera(false).is_some());
-			assert!(!state.voice.active.as_ref().unwrap().camera);
 			assert!(state.set_call_mute(false, false).is_none());
 			state.leave_call();
 			assert!(state.start_call(Id(21), false).is_none());
@@ -2245,8 +2201,6 @@ mod tests {
 			assert!(state.voice.active.is_none()); // Incoming call never grants microphone access.
 			assert!(state.start_call(Id(9), true).is_none());
 			assert!(state.start_call(Id(2), false).is_some());
-			assert!(!state.voice.active.as_ref().unwrap().camera);
-			assert!(state.set_call_camera(true).is_none());
 			let request = state.voice.active.as_ref().unwrap().request;
 			assert_eq!(
 				state.voice.active.as_ref().unwrap().phase,
@@ -2277,27 +2231,6 @@ mod tests {
 			});
 			assert_eq!(state.voice.active.as_ref().unwrap().phase, Phase::Connected);
 			assert!(matches!(
-				state.set_call_camera(true),
-				Some(crate::Command::Voice(Command::SetCamera {
-					enabled: true,
-					..
-				}))
-			));
-			assert!(state.voice.active.as_ref().unwrap().camera);
-			state.command_rejected(crate::Command::Voice(Command::SetCamera {
-				channel: Id(2),
-				request: request + 1,
-				enabled: true,
-			}));
-			assert!(state.voice.active.as_ref().unwrap().camera);
-			state.command_rejected(crate::Command::Voice(Command::SetCamera {
-				channel: Id(2),
-				request,
-				enabled: true,
-			}));
-			assert!(!state.voice.active.as_ref().unwrap().camera);
-			assert!(state.set_call_camera(true).is_some());
-			assert!(matches!(
 				state.set_call_mute(false, true),
 				Some(crate::Command::Voice(Command::SetMute {
 					mute: true,
@@ -2311,7 +2244,6 @@ mod tests {
 			});
 			// The voice socket is independent of the gateway: a dropped gateway keeps the call.
 			assert_eq!(state.voice.active.as_ref().unwrap().phase, Phase::Connected);
-			assert!(state.voice.active.as_ref().unwrap().camera);
 			state.apply_voice(Event::Progress {
 				channel: Id(2),
 				request,

@@ -2712,7 +2712,6 @@ mod tests {
 			muted: false,
 			deafened: false,
 			participants: vec![],
-			camera: false,
 			watching: None,
 			error: None,
 			reconnecting: None,

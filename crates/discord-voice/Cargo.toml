@@ -40,7 +40,7 @@ unsafe_code = "deny"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-capture = "=2.0.1"
-windows = { version = "=0.61.3", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_DirectShow", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_System_Ole", "Win32_Media_Audio", "Win32_System_Threading", "Win32_Security", "Foundation", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Win32_System_WinRT"] }
+windows = { version = "=0.61.3", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant", "Win32_Graphics_Gdi", "Win32_System_Ole", "Win32_Media_Audio", "Win32_System_Threading", "Win32_Security", "Foundation", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Win32_System_WinRT"] }
 windows-core = "=0.61.2"
 windows-future = "=0.2.1"
 
@@ -48,7 +48,6 @@ windows-future = "=0.2.1"
 cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"] }
 libpulse-sys = "=1.23.0"
 libc = "=0.2.189"
-image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 gstreamer = "=0.25.3"
 gstreamer-app = "=0.25.2"
 gstreamer-video = "=0.25.3"

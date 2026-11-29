@@ -10,7 +10,7 @@ use egui::RichText;
 use model::{
 	Id,
 	server_admin::VoiceChange,
-	voice_settings::{CameraFrameRate, InputProfile, NoiseSuppression},
+	voice_settings::{InputProfile, NoiseSuppression},
 };
 
 /// Local mutes share the 64 per-user volume slots sent to the mixer.
@@ -1415,14 +1415,8 @@ impl MessagingUi {
 					.user
 					.as_ref()
 					.is_some_and(|user| user.id == entry.participant.user);
-				if own {
-					self.voice_camera_preview.is_some()
-						&& state.voice.active.as_ref().is_some_and(|call| {
-							call.channel == channel && call.camera && call.phase != Phase::Failed
-						})
-				} else {
-					entry.participant.video && self.remote_texture(entry.participant.user).is_some()
-				}
+				!own && entry.participant.video
+					&& self.remote_texture(entry.participant.user).is_some()
 			}
 		}
 	}
@@ -1859,18 +1853,9 @@ impl MessagingUi {
 			.user
 			.as_ref()
 			.is_some_and(|user| user.id == entry.participant.user);
-		let call = state
-			.voice
-			.active
-			.as_ref()
-			.filter(|call| call.channel == entry.channel && call.phase != Phase::Failed);
 		let inactive = inactive_recipient(state, entry.channel, entry.participant.user);
-		// The local preview is mirrored like a webcam; remote cameras fill the tile edge to edge.
-		let video = if own && call.is_some_and(|call| call.camera) {
-			self.voice_camera_preview
-				.as_ref()
-				.map(|texture| (texture.id(), texture.resolution_vec2(), true))
-		} else if entry.participant.video {
+		// Remote cameras fill the tile edge to edge.
+		let video = if !own && entry.participant.video {
 			self.remote_texture(entry.participant.user)
 				.map(|texture| (texture.id, texture.size, false))
 		} else {
@@ -2052,9 +2037,6 @@ impl MessagingUi {
 			}
 			// Screen-share and stream outcomes arrive as toasts; progress lives in the
 			// tiles and control tooltips, so the stage carries no status line for them.
-			if !self.voice_camera_status.is_empty() {
-				notices.push((self.voice_camera_status.into(), false));
-			}
 			if call.server_deafened {
 				notices.push(("Deafened by the server".into(), false));
 			} else if call.server_muted {
@@ -2808,11 +2790,6 @@ impl MessagingUi {
 		if !compact {
 			crate::keybinds::show_voice(ui, &mut self.keybinds, &mut self.keybind_capture);
 		}
-		design::group(
-			ui,
-			&crate::i18n::translate("voice-voice-settings-content-camera"),
-			|ui| self.camera_settings_content(ui, demo),
-		);
 		if active && let Some(code) = &self.voice_privacy_code {
 			egui::CollapsingHeader::new(crate::i18n::translate(
 				"voice-voice-settings-content-voice-privacy-code",
@@ -2832,170 +2809,6 @@ impl MessagingUi {
 				);
 			});
 		}
-	}
-
-	fn camera_settings_content(&mut self, ui: &mut egui::Ui, demo: bool) {
-		let colors = design::palette(ui);
-		ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-		if !cfg!(any(target_os = "windows", target_os = "linux")) {
-			ui.label(crate::i18n::translate(
-				"voice-camera-settings-content-camera-capture-is-unavailable-on-this-platform",
-			));
-			return;
-		}
-		if demo && self.voice_cameras.is_empty() {
-			self.voice_cameras = vec![
-				(
-					"synthetic-integrated".into(),
-					"Integrated Camera (preview)".into(),
-				),
-				("synthetic-usb".into(), "USB Camera (preview)".into()),
-			];
-		}
-		if ui.is_enabled()
-			&& !demo && self.voice_camera_device_status.is_empty()
-			&& !self.voice_camera_devices_loading
-		{
-			self.voice_camera_device_status = "Looking for cameras...";
-			self.voice_refresh_cameras = true;
-			ui.ctx().request_repaint();
-		}
-		let label = ui.label(design::medium(
-			ui,
-			crate::i18n::translate("voice-camera-settings-content-camera-device"),
-			15.0,
-		));
-		device_combo(
-			ui,
-			"voice-camera",
-			crate::icons::Icon::Video,
-			&self.voice_cameras,
-			&mut self.voice_camera_device,
-		)
-		.labelled_by(label.id);
-		ui.add_space(8.0);
-		ui.label(design::medium(
-			ui,
-			crate::i18n::translate("screen-body-frame-rate"),
-			15.0,
-		));
-		let selected = usize::from(self.voice_camera_rate == CameraFrameRate::Fps30);
-		if let Some(selected) = design::segmented(ui, &["15 fps", "30 fps"], selected) {
-			self.voice_camera_rate = if selected == 0 {
-				CameraFrameRate::Fps15
-			} else {
-				CameraFrameRate::Fps30
-			};
-		}
-		ui.horizontal(|ui| {
-			ui.spacing_mut().item_spacing.x = 4.0;
-			ui.add_enabled_ui(!demo && !self.voice_camera_devices_loading, |ui| {
-				if design::text_action(
-					ui,
-					&crate::i18n::translate("voice-camera-settings-content-refresh-cameras"),
-				)
-				.clicked()
-				{
-					self.voice_refresh_cameras = true;
-				}
-			});
-			if !self.voice_camera_device_status.is_empty() && !demo {
-				ui.label(
-					RichText::new(crate::i18n::translate_if_key(
-						self.voice_camera_device_status,
-					))
-					.size(12.0)
-					.color(colors.muted),
-				);
-			}
-		});
-		if !demo {
-			design::hint(
-				ui,
-				&crate::i18n::translate(
-					"voice-camera-settings-content-changing-devices-stops-your-camera-and-takes-effect-the-next",
-				),
-			);
-		}
-		if self.voice_settings_open() {
-			design::card_divider(ui);
-			let width = ui.available_width();
-			let (rect, _) = ui.allocate_exact_size(
-				egui::vec2(width, (width * 9.0 / 16.0).clamp(160.0, 300.0)),
-				egui::Sense::hover(),
-			);
-			ui.painter().rect_filled(rect, 12, colors.base);
-			let texture = self
-				.camera_test_texture
-				.as_ref()
-				.or(self.voice_camera_preview.as_ref());
-			let has_picture = texture.is_some();
-			if let Some(texture) = texture {
-				let size = texture.resolution_vec2();
-				let scale = (rect.width() / size.x).min(rect.height() / size.y);
-				egui::Image::new(texture)
-					.uv(egui::Rect::from_min_max(
-						egui::pos2(1.0, 0.0),
-						egui::pos2(0.0, 1.0),
-					))
-					.corner_radius(12)
-					.paint_at(
-						ui,
-						egui::Rect::from_center_size(rect.center(), size * scale),
-					);
-			}
-			if !has_picture || self.camera_test_requested {
-				let center = if has_picture {
-					egui::pos2(rect.center().x, rect.bottom() - 34.0)
-				} else {
-					rect.center()
-				};
-				let button_rect =
-					egui::Rect::from_center_size(center, egui::vec2(184.0_f32.min(width), 44.0));
-				ui.scope_builder(egui::UiBuilder::new().max_rect(button_rect), |ui| {
-					ui.add_enabled_ui(!demo && self.camera_test_available, |ui| {
-						let (icon, label) = if self.camera_test_requested {
-							(crate::icons::Icon::VideoSlash, "Stop preview")
-						} else {
-							(crate::icons::Icon::Video, "Preview camera")
-						};
-						let mut response = design::primary_icon_button(ui, icon, label);
-						if !self.camera_test_blocked.is_empty() {
-							response = response.on_disabled_hover_text(self.camera_test_blocked);
-						}
-						if response.clicked() {
-							self.camera_test_requested = !self.camera_test_requested;
-							self.camera_test_status = "";
-						}
-					});
-				});
-			}
-			if !self.camera_test_status.is_empty() {
-				design::hint(ui, self.camera_test_status);
-			}
-		}
-	}
-
-	fn camera_settings_popup(&mut self, trigger: &egui::Response, demo: bool) {
-		let id = trigger.id.with("camera-settings-open");
-		let mut open = trigger
-			.ctx
-			.data_mut(|data| *data.get_temp_mut_or_default::<bool>(id));
-		if trigger.clicked() {
-			open = !open;
-		}
-		let close_behavior = if egui::Popup::is_any_open(&trigger.ctx) {
-			egui::PopupCloseBehavior::IgnoreClicks
-		} else {
-			egui::PopupCloseBehavior::CloseOnClickOutside
-		};
-		egui::Popup::menu(trigger)
-			.open_bool(&mut open)
-			.style(|_: &mut egui::Style| {})
-			.width(300.0)
-			.close_behavior(close_behavior)
-			.show(|ui| self.camera_settings_content(ui, demo));
-		trigger.ctx.data_mut(|data| data.insert_temp(id, open));
 	}
 
 	fn voice_audio_controls(&mut self, ui: &mut egui::Ui) {
@@ -3457,10 +3270,6 @@ impl MessagingUi {
 			return;
 		};
 		let phase = call.phase;
-		let camera = call.camera;
-		let can_camera = self.voice_camera_available
-			&& state.can_camera(channel)
-			&& matches!(phase, Phase::Connected | Phase::Waiting);
 		let can_speak = state.can_speak(channel);
 		let deafened = self.voice_deafened;
 		let muted = self.voice_muted || deafened || !can_speak;
@@ -3471,17 +3280,17 @@ impl MessagingUi {
 			self.voice_focus,
 			Some(StageFocus::LocalScreen | StageFocus::Stream(_))
 		);
-		// Discord's call bar: microphone and camera with their device menus, then share and
-		// more, then the red action; view actions sit at the right edge.
+		// Call bar: microphone with its settings menu, then share and more, then the red action;
+		// view actions sit at the right edge.
 		let watched = match self.voice_focus {
 			Some(StageFocus::Stream(user)) if call.watching == Some(user) => Some(user),
 			_ => None,
 		};
 		let bar = ui.max_rect();
-		// A narrow stage sheds secondary controls (view toggles, device chevrons, then
-		// share/more) before anything overlaps; mute, camera and hang-up always stay.
+		// A narrow stage sheds secondary controls (view toggles, device chevron, then
+		// share/more) before anything overlaps; mute and hang-up always stay.
 		let actions = 2.0 * 48.0;
-		let essential = 2.0 * 48.0 + BAR_GAP + HANG_UP;
+		let essential = 48.0 + BAR_GAP + HANG_UP;
 		let side = [watched.is_some(), focused, screen_focused]
 			.iter()
 			.filter(|shown| **shown)
@@ -3490,12 +3299,8 @@ impl MessagingUi {
 		let side_shown = bar.width() - 2.0 * STAGE_MARGIN >= essential + BAR_GAP + side;
 		let side = if side_shown { side } else { 0.0 };
 		let room = bar.width() - 2.0 * STAGE_MARGIN - if side > 0.0 { side + BAR_GAP } else { 0.0 };
-		let chevrons = room >= 2.0 * 28.0 + actions + BAR_GAP + essential;
-		let media = if chevrons {
-			2.0 * (48.0 + 28.0)
-		} else {
-			2.0 * 48.0
-		};
+		let chevrons = room >= 28.0 + actions + BAR_GAP + essential;
+		let media = if chevrons { 48.0 + 28.0 } else { 48.0 };
 		let actions_shown = room >= media + BAR_GAP + actions + BAR_GAP + HANG_UP;
 		let width = media
 			+ BAR_GAP + if actions_shown {
@@ -3506,7 +3311,6 @@ impl MessagingUi {
 		let left = (bar.center().x - width * 0.5)
 			.min(bar.right() - STAGE_MARGIN - side - BAR_GAP - width)
 			.max(bar.left() + STAGE_MARGIN);
-		let mut camera_clicked = false;
 		let mut mute_clicked = false;
 		let mut deafen_clicked = false;
 		let mut leave = false;
@@ -3552,48 +3356,6 @@ impl MessagingUi {
 					"Microphone and speaker settings",
 				);
 				self.voice_settings_popup(&settings, state.demo, true, true);
-			}
-			camera_clicked = control(
-				ui,
-				if camera {
-					crate::icons::Icon::Video
-				} else {
-					crate::icons::Icon::VideoSlash
-				},
-				48.0,
-				controls && (camera || can_camera),
-				if camera { colors.positive } else { STAGE_TEXT },
-				if camera {
-					"Turn off camera"
-				} else {
-					"Turn on camera"
-				},
-				if camera {
-					"Stop sharing your camera"
-				} else if state.demo {
-					"Camera is off in the offline preview"
-				} else if !cfg!(any(target_os = "windows", target_os = "linux")) {
-					"Camera capture is unavailable on this platform"
-				} else if !self.voice_camera_available {
-					"Camera requires H264 support from the voice server"
-				} else if !state.can_camera(channel) {
-					"Camera is unavailable with current channel permissions"
-				} else {
-					"Share your selected camera with this call"
-				},
-			)
-			.clicked();
-			if chevrons {
-				let camera_settings = control(
-					ui,
-					crate::icons::Icon::ChevronDown,
-					28.0,
-					true,
-					STAGE_TEXT,
-					"Camera settings",
-					"Choose a camera",
-				);
-				self.camera_settings_popup(&camera_settings, state.demo);
 			}
 		});
 		if actions_shown {
@@ -3738,10 +3500,6 @@ impl MessagingUi {
 		if stop_watching {
 			self.watch_request = Some(None);
 			self.voice_focus = None;
-		}
-		if camera_clicked && let Some(command) = state.set_call_camera(!camera) {
-			self.voice_camera_status = "";
-			commands.push(command);
 		}
 		// Each toggle reads the newest choice, so two in one frame never undo each other.
 		for (clicked, deafen) in [(mute_clicked, false), (deafen_clicked, true)] {
@@ -4182,7 +3940,6 @@ impl MessagingUi {
 		let phase = call.phase;
 		let channel_id = call.channel;
 		let guild_id = call.guild;
-		let camera = call.camera;
 		let connected = matches!(phase, Phase::Connected | Phase::Waiting);
 		let error = call.error;
 		let reconnecting = call.reconnecting;
@@ -4329,55 +4086,15 @@ impl MessagingUi {
 						.selectable(true),
 					);
 				}
-				let controls = self.controls_enabled(state);
-				let can_camera = self.voice_camera_available
-					&& state.can_camera(channel_id)
-					&& matches!(phase, Phase::Connected | Phase::Waiting);
 				let can_share = self.screen.busy
 					|| state.demo || (self.screen.supported
 					&& matches!(phase, Phase::Connected | Phase::Waiting)
 					&& state.can_stream(channel_id));
 				let processing = !state.demo && self.voice_available;
-				let mut camera_clicked = false;
 				let mut share_clicked = false;
 				ui.horizontal(|ui| {
 					ui.spacing_mut().item_spacing.x = 8.0;
-					let width = ((ui.available_width() - 3.0 * 8.0 - 24.0) / 3.0).max(24.0);
-					camera_clicked = card_action(
-						ui,
-						width,
-						if camera {
-							crate::icons::Icon::Video
-						} else {
-							crate::icons::Icon::VideoSlash
-						},
-						controls && (camera || can_camera),
-						camera,
-						if camera {
-							"Turn off camera"
-						} else {
-							"Turn on camera"
-						},
-						if camera {
-							"Stop sharing your camera"
-						} else if state.demo {
-							"Camera is off in the offline preview"
-						} else if !self.voice_camera_available {
-							"Camera requires H264 support from the voice server"
-						} else if !state.can_camera(channel_id) {
-							"Camera is unavailable with current channel permissions"
-						} else {
-							"Share your selected camera with this call"
-						},
-					)
-					.clicked();
-					let camera_settings = crate::icons::button(
-						ui,
-						crate::icons::Icon::ChevronDown,
-						24.0,
-						&crate::i18n::translate("voice-voice-card-section-camera-settings"),
-					);
-					self.camera_settings_popup(&camera_settings, state.demo);
+					let width = ((ui.available_width() - 8.0) / 2.0).max(24.0);
 					share_clicked = card_action(
 						ui,
 						width,
@@ -4434,10 +4151,6 @@ impl MessagingUi {
 						};
 					}
 				});
-				if camera_clicked && let Some(command) = state.set_call_camera(!camera) {
-					self.voice_camera_status = "";
-					commands.push(command);
-				}
 				if share_clicked {
 					self.screen.launch(state);
 				}
@@ -5010,7 +4723,7 @@ fn stage_participants(state: &State, channel: Id) -> Vec<RosterEntry> {
 						deafened: call.deafened,
 						server_muted: call.server_muted,
 						server_deafened: call.server_deafened,
-						video: call.camera,
+						video: false,
 						streaming: false,
 					},
 					member: None,
@@ -5918,160 +5631,6 @@ mod tests {
 				);
 			}
 		}
-	}
-
-	#[test]
-	fn camera_settings_bound_layout_and_only_request_discovery_once() {
-		let mut disabled = MessagingUi::default();
-		egui::Context::default()
-			.run_ui(Default::default(), |ui| {
-				ui.add_enabled_ui(false, |ui| disabled.camera_settings_content(ui, false));
-			})
-			.drop_without_applying_deltas();
-		assert!(!disabled.voice_refresh_cameras);
-		assert!(disabled.voice_camera_device_status.is_empty());
-		for demo in [false, true] {
-			for theme in [egui::Theme::Dark, egui::Theme::Light] {
-				let ctx = egui::Context::default();
-				ctx.set_theme(theme);
-				let mut messaging = MessagingUi {
-					voice_cameras: vec![(
-						"synthetic-camera".into(),
-						"Long synthetic camera name ".repeat(20),
-					)],
-					voice_camera_device: Some("synthetic-camera".into()),
-					..Default::default()
-				};
-				for width in [240.0, 640.0] {
-					for frame in 0..2 {
-						let mut output = ctx.run_ui(
-							egui::RawInput {
-								screen_rect: Some(egui::Rect::from_min_size(
-									egui::Pos2::ZERO,
-									egui::vec2(width, 600.0),
-								)),
-								..Default::default()
-							},
-							|ui| {
-								let available = ui.available_width();
-								let content =
-									ui.scope(|ui| messaging.camera_settings_content(ui, demo));
-								assert!(content.response.rect.width() <= available + 1.0);
-							},
-						);
-						output.textures_delta.clear();
-						assert_eq!(
-							messaging.voice_camera_device.as_deref(),
-							Some("synthetic-camera")
-						);
-						assert_eq!(
-							messaging.voice_refresh_cameras,
-							!demo
-								&& cfg!(any(target_os = "windows", target_os = "linux"))
-								&& width == 240.0 && frame == 0
-						);
-						assert!(messaging.voice_camera_preview.is_none());
-						messaging.voice_refresh_cameras = false;
-					}
-				}
-			}
-		}
-	}
-
-	#[test]
-	fn camera_popup_selects_second_device_without_starting_capture() {
-		fn labels(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
-			match shape {
-				egui::Shape::Text(text) => out.push((
-					text.galley.job.text.clone(),
-					text.galley.rect.translate(text.pos.to_vec2()),
-				)),
-				egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| labels(shape, out)),
-				_ => {}
-			}
-		}
-		let ctx = egui::Context::default();
-		let frame = |messaging: &mut MessagingUi, events: Vec<egui::Event>| {
-			let mut output = ctx.run_ui(
-				egui::RawInput {
-					screen_rect: Some(egui::Rect::from_min_size(
-						egui::Pos2::ZERO,
-						egui::vec2(640.0, 600.0),
-					)),
-					events,
-					..Default::default()
-				},
-				|ui| {
-					let trigger = ui.button(crate::i18n::translate("voice-labels-choose-camera"));
-					messaging.camera_settings_popup(&trigger, true);
-				},
-			);
-			output.textures_delta.clear();
-			let mut text = vec![];
-			for shape in output.shapes {
-				labels(&shape.shape, &mut text);
-			}
-			text
-		};
-		let click = |messaging: &mut MessagingUi, pos: egui::Pos2| {
-			for pressed in [true, false] {
-				frame(
-					messaging,
-					vec![
-						egui::Event::PointerMoved(pos),
-						egui::Event::PointerButton {
-							pos,
-							button: egui::PointerButton::Primary,
-							pressed,
-							modifiers: egui::Modifiers::NONE,
-						},
-					],
-				);
-			}
-		};
-		let mut messaging = MessagingUi::default();
-		for label in ["Choose camera", "System default", "USB Camera (preview)"] {
-			frame(&mut messaging, vec![]);
-			let text = frame(&mut messaging, vec![]);
-			let pos = text
-				.iter()
-				.find(|(text, _)| text == label)
-				.unwrap_or_else(|| panic!("Missing control: {label}"))
-				.1
-				.center();
-			click(&mut messaging, pos);
-		}
-		assert_eq!(
-			messaging.voice_camera_device.as_deref(),
-			Some("synthetic-usb")
-		);
-		assert!(!messaging.voice_refresh_cameras);
-		assert!(messaging.voice_camera_preview.is_none());
-		assert!(
-			frame(&mut messaging, vec![])
-				.iter()
-				.any(|(text, _)| text == "Camera device"),
-			"Selecting a device keeps the parent camera popup open"
-		);
-		let text = frame(&mut messaging, vec![]);
-		let fifteen = text
-			.iter()
-			.find(|(text, _)| text == "15 fps")
-			.expect("Missing 15 fps option")
-			.1
-			.center();
-		click(&mut messaging, fifteen);
-		assert_eq!(messaging.voice_camera_rate, CameraFrameRate::Fps15);
-		assert!(messaging.voice_camera_preview.is_none());
-		let text = frame(&mut messaging, vec![]);
-		let thirty = text
-			.iter()
-			.find(|(text, _)| text == "30 fps")
-			.expect("Missing 30 fps option")
-			.1
-			.center();
-		click(&mut messaging, thirty);
-		assert_eq!(messaging.voice_camera_rate, CameraFrameRate::Fps30);
 	}
 
 	#[test]

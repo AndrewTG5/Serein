@@ -3,20 +3,16 @@
 include!("../src/diagnostics.rs");
 
 fn main() {
-	// Registration follows current lifetime and fallback state, independently per source.
-	let mut screen = EncoderRegistration::new(true, true);
-	let camera = EncoderRegistration::new(false, false);
+	// Registration follows current lifetime and fallback state.
+	let mut screen = EncoderRegistration::new(true);
 	let counts = |values: &[AtomicU64; 2]| values.each_ref().map(|v| v.load(Ordering::Relaxed));
 	assert_eq!(codec_label(counts(&SCREEN_ENCODERS)), "hardware");
-	assert_eq!(codec_label(counts(&CAMERA_ENCODERS)), "software");
 	screen.set(None);
 	assert_eq!(codec_label(counts(&SCREEN_ENCODERS)), "unknown");
 	screen.set(Some(false));
 	assert_eq!(codec_label(counts(&SCREEN_ENCODERS)), "software");
 	drop(screen);
-	drop(camera);
 	assert_eq!(counts(&SCREEN_ENCODERS), [0, 0]);
-	assert_eq!(counts(&CAMERA_ENCODERS), [0, 0]);
 	let (send, receive) = mpsc::sync_channel(8);
 	let mut metrics = Metrics::new(Scope::Audio);
 	metrics.send = None;

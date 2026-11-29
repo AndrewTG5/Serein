@@ -63,7 +63,7 @@ fn main() {
 	state.select(channel);
 	assert!(!state.can_call(channel));
 	state.demo = false; // Synthetic state only; no connection, runtime or devices exist here.
-	assert!(state.can_call(channel) && state.can_camera(channel) && state.can_stream(channel));
+	assert!(state.can_call(channel) && state.can_stream(channel));
 	for width in [1400.0, 800.0] {
 		render(&mut state, width, &["Start voice call"]);
 	}
@@ -108,8 +108,6 @@ fn main() {
 		phase: voice::Phase::Connected,
 	});
 	assert!(state.set_call_mute(true, true).is_some());
-	assert!(state.set_call_camera(true).is_some());
-	state.set_call_camera(false).unwrap();
 	state.set_call_mute(false, false).unwrap();
 
 	let mut newcomer = state.channel(channel).unwrap().recipients[0].clone();
@@ -167,13 +165,7 @@ fn main() {
 		render(
 			&mut state,
 			width,
-			&[
-				"Mute",
-				"Deafen",
-				"Turn on camera",
-				"Share your screen",
-				"Disconnect",
-			],
+			&["Mute", "Deafen", "Share your screen", "Disconnect"],
 		);
 	}
 	state.leave_call().unwrap();

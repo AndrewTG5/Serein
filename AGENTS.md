@@ -178,6 +178,15 @@ When merging upstream, maintain these intentional fork decisions:
   the General -> Graphics `Steady refresh rate` toggle, continuous VRR repaint loop, and
   `--demo-steady-refresh` / `--demo-gsync-prompt` flags are removed. Keep `monitor_period` /
   `frame_period()` for normal animation and drag cadence.
+- **No outbound local camera support:** All local webcam discovery, capture, encoding, preview, and
+  sending (`crates/discord-voice/src/{camera.rs,camera_video.rs,camera/}`, `camera_format`/`camera_fps_probe`
+  examples, `apps/desktop/src/camera_gateway_demo.rs`, `CameraFrameRate`, `Command::SetCamera`,
+  `Win32_Media_DirectShow` feature and Linux `image/jpeg` feature in `discord-voice`, Voice settings
+  Camera section, and call-bar/voice-card camera buttons) are removed. Gateway Op 4 always sends
+  `"self_video": false`, and Voice transport Op 0/Op 1 advertises receive-only video (`encode: false,
+  decode: true`). **Keep** passive viewing of remote participants' cameras (`voice_remote_video`,
+  `video_receive.rs`) and `Sound::CameraOn` (re-wired in `CallCues` to fire when a remote participant
+  enables their camera).
 - **Deleted upstream CI & non-target packaging:** `.github/workflows/`, `.github/release/`,
   `packaging/{macos,appimage,flatpak,nix,repositories,aur}`, `Casks/`, `flake.nix`, `flake.lock`,
   `.alejandra.toml`, `packaging/linux/install-build-deps.sh`, deb/rpm support in `packaging/linux/package.py`,
