@@ -311,6 +311,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Für synthetische
 # Context: open_original
 attachments-open-original-open-original = Original öffnen…
 # Context: pending_card
+attachments-mark-spoiler = Anhang als Spoiler markieren
+attachments-remove-spoiler = Spoilermarkierung entfernen
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Anhang entfernen
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Vorschau in voller Größe nicht verfügbar
@@ -2137,6 +2140,7 @@ profiles-more-menu-unblock = Entsperren
 profiles-more-menu-unmute = Stummschaltung aufheben
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Verbleibende Rollen anzeigen
+profiles-role-chips-add-role = Rolle hinzufügen
 # Context: server_tag
 profiles-server-tag-server = Server
 # Context: server_tag
@@ -4313,6 +4317,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Push-to-talk
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Vor dem Wechseln von Anrufen bestätigen
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Vor dem Verlassen des aktuellen Anrufs nachfragen, um einem anderen beizutreten.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Reduzieren Sie den von Ihrem Mikrofon aufgenommenen Lautsprecherton.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Entfernt Tastatur-, Lüfter- und Raumgeräusche von Ihrem Mikrofon.
@@ -4945,3 +4953,8 @@ moderation-confirm-ban = Bannen
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Dieses Plugin hat noch nichts anzuzeigen.
+
+group-add-title = Freunde zur DM hinzufügen
+group-add-subtitle = Wähle einen Freund aus, der zu dieser Gruppe hinzugefügt werden soll.
+group-add-full = Diese Gruppe hat das Limit von 10 Personen erreicht.
+group-add-confirm = Freund hinzufügen

@@ -312,6 +312,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Недоступ�
 # Context: open_original
 attachments-open-original-open-original = Открыть оригинал…
 # Context: pending_card
+attachments-mark-spoiler = Пометить вложение как спойлер
+attachments-remove-spoiler = Снять пометку спойлера
+attachments-spoiler-label = Спойлер
 attachments-pending-card-remove-attachment = Удалить вложение
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Полноразмерный просмотр недоступен
@@ -2138,6 +2141,7 @@ profiles-more-menu-unblock = Разблокировать
 profiles-more-menu-unmute = Включить звук
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Показать оставшиеся роли
+profiles-role-chips-add-role = Добавить роль
 # Context: server_tag
 profiles-server-tag-server = сервер
 # Context: server_tag
@@ -4324,6 +4328,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Нажмите, чтобы поговорить
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Подтверждать переключение между звонками
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Спрашивать перед выходом из текущего звонка для подключения к другому.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Уменьшите звук динамика, улавливаемый микрофоном.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Удаляет шум клавиатуры, вентилятора и комнаты с микрофона.
@@ -4950,3 +4958,8 @@ moderation-confirm-ban = Забанить
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Плагину пока нечего показать.
+
+group-add-title = Добавить друзей в ЛС
+group-add-subtitle = Выберите друга, которого нужно добавить в эту группу.
+group-add-full = Эта группа достигла лимита в 10 человек.
+group-add-confirm = Добавить друга

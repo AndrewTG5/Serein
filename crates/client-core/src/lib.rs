@@ -1622,6 +1622,36 @@ impl State {
 			.filter(|current| current == &next_id)
 	}
 
+	pub(crate) fn apply_dm_recipient_added(&mut self, channel: Id, user: User) -> bool {
+		let Some(index) = self
+			.channel_index(channel)
+			.filter(|&index| self.channels[index].guild.is_none())
+		else {
+			return true;
+		};
+		let previous = self.channels[index].clone();
+		let c = &mut self.channels[index];
+		if let Some(old) = c.recipients.iter_mut().find(|u| u.id == user.id) {
+			*old = user;
+		} else if c.recipients.len() < 64 {
+			c.recipients.push(user);
+		} else {
+			self.fail(auth::Failure::Capacity);
+			return false;
+		}
+		self.navigation_index.bytes.set(None);
+		if self.navigation_bytes() + self.permissions.bytes() > model::account::MAX_BYTES {
+			self.channels[index] = previous;
+			self.navigation_index.bytes.set(None);
+			self.fail(auth::Failure::Capacity);
+			return false;
+		}
+		if self.selected == Some(channel) && self.members.is_some() {
+			let _ = self.request_members();
+		}
+		true
+	}
+
 	pub fn request_members(&mut self) -> Option<Command> {
 		let index = self.channel_index(self.selected?)?;
 		let channel_id = self.channels[index].id;
@@ -3436,35 +3466,14 @@ impl State {
 				Ok(())
 			}
 			Event::RecipientAdded { channel, user } => {
-				if let Some(index) = self
-					.channel_index(channel)
-					.filter(|&index| self.channels[index].guild.is_none())
-				{
-					let previous = self.channels[index].clone();
-					let c = &mut self.channels[index];
-					if let Some(old) = c.recipients.iter_mut().find(|u| u.id == user.id) {
-						*old = user;
-					} else if c.recipients.len() < 64 {
-						c.recipients.push(user);
-					} else {
-						self.fail(auth::Failure::Capacity);
-						return;
-					}
-					if self.navigation_bytes() + self.permissions.bytes()
-						> model::account::MAX_BYTES
-					{
-						self.channels[index] = previous;
-						self.navigation_index.bytes.set(None);
-						self.fail(auth::Failure::Capacity);
-						return;
-					}
-					if self.selected == Some(channel) && self.members.is_some() {
-						let _ = self.request_members();
-					}
+				self.observe_group_recipient(channel, user.id);
+				if !self.apply_dm_recipient_added(channel, user) {
+					return;
 				}
 				Ok(())
 			}
 			Event::RecipientRemoved { channel, user } => {
+				self.observe_group_recipient(channel, user);
 				if self.user.as_ref().is_some_and(|u| u.id == user) {
 					self.end_voice_channel(channel);
 					self.read_state.forget(channel);
@@ -3844,6 +3853,8 @@ impl State {
 				Ok(())
 			}
 			Event::Message(mut m) => {
+				let channel = m.channel;
+				let category_unread_before = self.category_message_unread(channel);
 				if self.timeline.get(m.id).is_some_and(|old| {
 					old.edited_at
 						.is_none_or(|at| m.edited_at.is_some_and(|new| new >= at))
@@ -3883,7 +3894,7 @@ impl State {
 						.and_then(|old| old.reactions.clone());
 				}
 				self.confirm(&m);
-				if deletion.is_err() {
+				let result = if deletion.is_err() {
 					deletion
 				} else if self.selected == Some(m.channel)
                     && self.can_view(m.channel)
@@ -3895,7 +3906,11 @@ impl State {
 					self.timeline.insert(m, true, false)
 				} else {
 					Ok(())
+				};
+				if let Some(before) = category_unread_before {
+					self.refresh_category_activity(channel, before);
 				}
+				result
 			}
 			Event::Patch(mut p) => {
 				if !matches!(p.content, Patch::Absent)
@@ -5958,6 +5973,7 @@ mod tests {
 				Event::Ready {
 					permissions: model::permissions::Snapshot::default(),
 					user: User {
+						username: None,
 						primary_guild: None,
 						cosmetics: None,
 						id: Id(1),
@@ -6320,6 +6336,7 @@ mod tests {
 			id: Id(id),
 			channel: Id(1),
 			author: User {
+				username: None,
 				primary_guild: None,
 				cosmetics: None,
 				id: Id(2),
@@ -6401,6 +6418,7 @@ mod tests {
 			Event::RecipientAdded {
 				channel: Id(1),
 				user: User {
+					username: None,
 					primary_guild: None,
 					cosmetics: None,
 					id: Id(3),
@@ -6619,6 +6637,7 @@ mod tests {
 				message_count: None,
 			};
 			let user = || User {
+				username: None,
 				primary_guild: None,
 				cosmetics: None,
 				id: Id(2),
@@ -6750,6 +6769,7 @@ mod tests {
 				Event::Ready {
 					permissions: model::permissions::Snapshot::default(),
 					user: User {
+						username: None,
 						primary_guild: None,
 						cosmetics: None,
 						id: Id(2),

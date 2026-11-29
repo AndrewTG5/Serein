@@ -311,6 +311,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Indisponível par
 # Context: open_original
 attachments-open-original-open-original = Abra o original…
 # Context: pending_card
+attachments-mark-spoiler = Marcar anexo como spoiler
+attachments-remove-spoiler = Remover marcação de spoiler
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Remover anexo
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Prévia em tamanho original indisponível
@@ -2137,6 +2140,7 @@ profiles-more-menu-unblock = Desbloquear
 profiles-more-menu-unmute = Ativar som
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Mostrar funções restantes
+profiles-role-chips-add-role = Adicionar função
 # Context: server_tag
 profiles-server-tag-server = servidor
 # Context: server_tag
@@ -4313,6 +4317,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Empurre para falar
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Confirmar antes de trocar de chamada
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Perguntar antes de sair da chamada atual para entrar em outra.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Reduza o áudio do alto-falante captado pelo seu microfone.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Remove o ruído do teclado, do ventilador e da sala do seu microfone.
@@ -4940,3 +4948,8 @@ moderation-confirm-ban = Banir
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Este plug-in ainda não tem nada para mostrar.
+
+group-add-title = Adicionar amigos à DM
+group-add-subtitle = Escolha um amigo para adicionar a este grupo.
+group-add-full = Este grupo atingiu o limite de 10 pessoas.
+group-add-confirm = Adicionar amigo

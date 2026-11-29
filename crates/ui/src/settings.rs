@@ -135,7 +135,7 @@ impl Page {
 				"notifications desktop system alerts overview sounds badges message ring idle away afk timeout lock locked phone mobile push"
 			}
 			Self::Voice => {
-				"voice video audio microphone speakers devices volume gain noise suppression push to talk"
+				"voice video audio microphone speakers devices volume gain noise suppression push to talk confirm switch switching calls call leave join"
 			}
 			Self::LanguageTime => {
 				"language time clock 12 hour 24 hour am pm format locale translation"

@@ -57,6 +57,7 @@ general-custom-title-bar = Custom title bar
 general-custom-title-bar-description = Replace the system title bar with Serein's own GTK 4 style header bar.
 general-hide-title-bar = Hide Serein title bar
 general-hide-title-bar-description = Use the system title bar and window buttons instead.
+general-hide-title-bar-driver-required = Required on Windows with Intel OpenGL so the window contents align with its frame.
 general-keep-menu-bar = Keep Serein in the menu bar
 general-keep-system-tray = Keep Serein in the system tray
 general-menu-bar-description = Closing the window keeps Serein in the menu bar. Quit from its menu to exit.
@@ -315,6 +316,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Unavailable for s
 # Context: open_original
 attachments-open-original-open-original = Open original…
 # Context: pending_card
+attachments-mark-spoiler = Mark attachment as spoiler
+attachments-remove-spoiler = Remove attachment spoiler
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Remove attachment
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Full-size preview unavailable
@@ -923,6 +927,8 @@ emoji-picker-search-emoji = Find the perfect emoji
 # Context: popup
 emoji-picker-search-emoji-label = Search emoji by name
 # Context: popup
+emoji-picker-search-favorites = Search Favorites
+emoji-picker-search-favorites-label = Search favorite GIFs
 emoji-picker-search-gifs-label = Search GIFs on KLIPY
 # Context: popup
 emoji-picker-search-klipy = Search KLIPY
@@ -1631,6 +1637,7 @@ keybinds-custom-section-add-extra-shortcuts-for-any-action-each-key-or-mouse-but
 keybinds-custom-section-custom-bindings = Custom bindings
 # Context: row
 keybinds-row-global = GLOBAL
+keybinds-side-modifier-needs-global = Turn on Enable global keybinds to use this key.
 # Context: row
 keybinds-row-reset = Reset
 # Context: show_voice
@@ -2203,6 +2210,7 @@ profiles-more-menu-unblock = Unblock
 profiles-more-menu-unmute = Unmute
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Show remaining roles
+profiles-role-chips-add-role = Add role
 # Context: server_tag
 profiles-server-tag-server = server
 # Context: server_tag
@@ -2306,6 +2314,12 @@ reading-chat-reading-settings-scrolling = Scrolling
 # Context: chat_reading_settings
 reading-chat-reading-settings-scrolling-speed = Scrolling speed
 # Context: chat_reading_settings
+reading-chat-reading-settings-show-server-tags = Show server tags in chat
+# Context: chat_reading_settings
+reading-chat-reading-settings-show-server-tags-description = Show the server tag a person wears beside their name in messages.
+# Context: chat_reading_settings
+reading-chat-reading-settings-show-server-tags-hidden-everywhere = Off because Appearance › Server tags is off.
+# Context: chat_reading_settings
 reading-chat-reading-settings-smooth-scrolling = Smooth scrolling
 # Context: chat_reading_settings
 reading-chat-reading-settings-compact-message-spacing = Compact messages
@@ -2383,6 +2397,41 @@ screen-source-list-no-screens-or-windows-are-available-yet = No screens or windo
 search-filters-choices-any = Any
 # Context: show
 search-filters-show-add-date = +  Add date
+search-date-heading = Date
+search-date-help = When the message was sent
+search-date-before = Before
+search-date-after = After
+search-date-during = During
+search-date-remove = Remove date
+search-date-previous-month = Previous month
+search-date-next-month = Next month
+search-date-invalid = Choose a date after January 1, 2015.
+search-date-invalid-range = After must be earlier than Before.
+search-date-month-year =
+    { $count ->
+        [1] January { $year }
+        [2] February { $year }
+        [3] March { $year }
+        [4] April { $year }
+        [5] May { $year }
+        [6] June { $year }
+        [7] July { $year }
+        [8] August { $year }
+        [9] September { $year }
+        [10] October { $year }
+        [11] November { $year }
+        *[12] December { $year }
+    }
+search-date-weekday =
+    { $count ->
+        [0] Su
+        [1] Mo
+        [2] Tu
+        [3] We
+        [4] Th
+        [5] Fr
+        *[6] Sa
+    }
 # Context: show
 search-filters-show-any = Any
 # Context: show
@@ -4401,6 +4450,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Push to talk
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Confirm before switching calls
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Ask before leaving your current call to join another.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Reduce speaker audio picked up by your microphone.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Removes keyboard, fan and room noise from your microphone.
@@ -5069,7 +5122,7 @@ settings-cosmetics-all-description = Everything below at once. Turning it off al
 settings-cosmetics-gradient-names = Gradient names
 settings-cosmetics-gradient-names-description = Role and Nitro names that blend several colours. Off paints them in their first colour.
 settings-cosmetics-clan-tags = Server tags
-settings-cosmetics-clan-tags-description = The server tag a person wears beside their name.
+settings-cosmetics-clan-tags-description = The server tag a person wears beside their name in profiles, member lists and messages.
 main-sign-in-rate-limited-detail = Discord is rate limiting this sign-in. Wait before trying again. Another attempt before that can make the wait longer.
 
 # Avatar badge while someone is typing.
@@ -5220,3 +5273,8 @@ native-login-web-open = Open Discord's login page
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = This plugin has nothing to show yet.
+
+group-add-title = Add Friends to DM
+group-add-subtitle = Choose a friend to add to this group.
+group-add-full = This group has reached the 10-person limit.
+group-add-confirm = Add Friend

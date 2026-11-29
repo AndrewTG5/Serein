@@ -57,6 +57,7 @@ general-custom-title-bar = Thanh tiêu đề tùy chỉnh
 general-custom-title-bar-description = Thay thế thanh tiêu đề hệ thống bằng thanh tiêu đề kiểu GTK 4 của riêng Serein.
 general-hide-title-bar = Ẩn thanh tiêu đề Serein
 general-hide-title-bar-description = Thay vào đó hãy sử dụng thanh tiêu đề hệ thống và các nút cửa sổ.
+general-hide-title-bar-driver-required = Bắt buộc trên Windows với Intel OpenGL để nội dung cửa sổ khớp với khung cửa sổ.
 general-keep-menu-bar = Giữ Serein trong thanh menu
 general-keep-system-tray = Giữ Serein trong khay hệ thống
 general-menu-bar-description = Đóng cửa sổ vẫn giữ Serein ở thanh menu. Thoát khỏi menu của nó để thoát.
@@ -315,6 +316,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Không có sẵn 
 # Context: open_original
 attachments-open-original-open-original = Mở bản gốc…
 # Context: pending_card
+attachments-mark-spoiler = Đánh dấu tệp đính kèm là nội dung tiết lộ
+attachments-remove-spoiler = Bỏ đánh dấu nội dung tiết lộ
+attachments-spoiler-label = Nội dung tiết lộ
 attachments-pending-card-remove-attachment = Xóa tệp đính kèm
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Không thể xem trước kích thước đầy đủ
@@ -923,6 +927,8 @@ emoji-picker-search-emoji = Tìm biểu tượng cảm xúc hoàn hảo
 # Context: popup
 emoji-picker-search-emoji-label = Tìm kiếm biểu tượng cảm xúc theo tên
 # Context: popup
+emoji-picker-search-favorites = Tìm kiếm mục yêu thích
+emoji-picker-search-favorites-label = Tìm kiếm ảnh GIF yêu thích
 emoji-picker-search-gifs-label = Tìm kiếm ảnh GIF trên KLIPY
 # Context: popup
 emoji-picker-search-klipy = Tìm kiếm KLIPY
@@ -1631,6 +1637,7 @@ keybinds-custom-section-add-extra-shortcuts-for-any-action-each-key-or-mouse-but
 keybinds-custom-section-custom-bindings = Ràng buộc tùy chỉnh
 # Context: row
 keybinds-row-global = TOÀN CẦU
+keybinds-side-modifier-needs-global = Bật Kích hoạt tổ hợp phím chung để dùng phím này.
 # Context: row
 keybinds-row-reset = Đặt lại
 # Context: show_voice
@@ -2209,6 +2216,7 @@ profiles-more-menu-unblock = Bỏ chặn
 profiles-more-menu-unmute = Bật tiếng
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Hiển thị các vai trò còn lại
+profiles-role-chips-add-role = Thêm vai trò
 # Context: server_tag
 profiles-server-tag-server = máy chủ
 # Context: server_tag
@@ -2312,6 +2320,12 @@ reading-chat-reading-settings-scrolling = Cuộn
 # Context: chat_reading_settings
 reading-chat-reading-settings-scrolling-speed = Tốc độ cuộn
 # Context: chat_reading_settings
+reading-chat-reading-settings-show-server-tags = Hiển thị thẻ máy chủ trong trò chuyện
+# Context: chat_reading_settings
+reading-chat-reading-settings-show-server-tags-description = Hiển thị thẻ máy chủ mà một người đang đeo bên cạnh tên của họ trong tin nhắn.
+# Context: chat_reading_settings
+reading-chat-reading-settings-show-server-tags-hidden-everywhere = Đã tắt vì Giao diện › Thẻ máy chủ đang tắt.
+# Context: chat_reading_settings
 reading-chat-reading-settings-smooth-scrolling = Cuộn mượt mà
 # Context: chat_reading_settings
 reading-chat-reading-settings-compact-message-spacing = Tin nhắn nhỏ gọn
@@ -2389,6 +2403,27 @@ screen-source-list-no-screens-or-windows-are-available-yet = Chưa có màn hìn
 search-filters-choices-any = bất kỳ
 # Context: show
 search-filters-show-add-date = + Thêm ngày
+search-date-heading = Ngày
+search-date-help = Ngày gửi tin nhắn
+search-date-before = Trước
+search-date-after = Sau
+search-date-during = Trong ngày
+search-date-remove = Xóa ngày
+search-date-previous-month = Tháng trước
+search-date-next-month = Tháng sau
+search-date-invalid = Chọn ngày sau ngày 1 tháng 1 năm 2015.
+search-date-invalid-range = Ngày bắt đầu phải trước ngày kết thúc.
+search-date-month-year = Tháng { $count }, { $year }
+search-date-weekday =
+    { $count ->
+        [0] CN
+        [1] T2
+        [2] T3
+        [3] T4
+        [4] T5
+        [5] T6
+        *[6] T7
+    }
 # Context: show
 search-filters-show-any = bất kỳ
 # Context: show
@@ -4413,6 +4448,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Nhấn để nói chuyện
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Xác nhận trước khi chuyển cuộc gọi
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Hỏi trước khi rời cuộc gọi hiện tại để tham gia cuộc gọi khác.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Giảm âm thanh loa thu được từ micrô của bạn.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Loại bỏ tiếng ồn bàn phím, tiếng quạt và tiếng ồn trong phòng khỏi micrô của bạn.
@@ -5081,7 +5120,7 @@ settings-cosmetics-all-description = Tất cả mọi thứ dưới đây cùng 
 settings-cosmetics-gradient-names = Tên gradient
 settings-cosmetics-gradient-names-description = Tên vai trò và Nitro pha trộn nhiều màu sắc. Tắt sơn chúng bằng màu đầu tiên.
 settings-cosmetics-clan-tags = Thẻ máy chủ
-settings-cosmetics-clan-tags-description = Thẻ máy chủ mà một người đeo bên cạnh tên của họ.
+settings-cosmetics-clan-tags-description = Thẻ máy chủ mà một người đang đeo bên cạnh tên của họ trong hồ sơ, danh sách thành viên và tin nhắn.
 main-sign-in-rate-limited-detail = Discord đang giới hạn tỷ lệ đăng nhập này. Hãy đợi trước khi thử lại. Một nỗ lực khác trước đó có thể khiến thời gian chờ đợi lâu hơn.
 
 # Avatar badge while someone is typing.
@@ -5232,3 +5271,8 @@ native-login-web-open = Mở trang đăng nhập của Discord
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Plugin này chưa có gì để hiển thị.
+
+group-add-title = Thêm bạn vào tin nhắn trực tiếp
+group-add-subtitle = Chọn một người bạn để thêm vào nhóm này.
+group-add-full = Nhóm này đã đạt giới hạn 10 người.
+group-add-confirm = Thêm bạn

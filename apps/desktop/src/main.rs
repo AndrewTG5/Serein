@@ -467,12 +467,19 @@ fn main() -> eframe::Result {
 			("arch", std::env::consts::ARCH.into()),
 		],
 	);
-	let (transparency_available, hide_window_decorations, window_geometry, custom_title_bar) = {
+	let (
+		transparency_available,
+		hide_title_bar,
+		hide_window_decorations,
+		window_geometry,
+		custom_title_bar,
+	) = {
 		// First launch has no saved preferences; use their defaults (custom title bar on).
 		let defaults = local_store::AppPreferences::default();
 		let value = preferences.as_ref().unwrap_or(&defaults);
 		(
 			cfg!(target_os = "linux") && value.transparency_blur,
+			value.hide_title_bar,
 			value.hide_window_decorations || value.custom_title_bar,
 			value.window_geometry,
 			cfg!(target_os = "linux") && value.custom_title_bar,
@@ -507,8 +514,9 @@ fn main() -> eframe::Result {
 			let builder = builder
 				.with_icon(eframe::icon_data::from_png_bytes(icon).expect("bundled app icon"));
 			if cfg!(target_os = "windows") {
-				// The app paints its own caption strip and buttons; see `ui::design::window_controls`.
-				builder.with_decorations(false)
+				// The app paints its own caption strip and buttons unless the native title bar
+				// is enabled; see `ui::design::window_controls`.
+				builder.with_decorations(hide_title_bar)
 			} else if cfg!(target_os = "linux") {
 				builder.with_decorations(!hide_window_decorations)
 			} else {
@@ -995,6 +1003,18 @@ fn access_candidates(state: &State, event: &Event) -> Vec<model::Id> {
 		.map(|c| c.id)
 		.collect()
 }
+/// Events that permanently revoke access to cached history, so the account-wide clear that
+/// follows is justified. A gateway resync revokes nothing: a reconnect READY replaces navigation
+/// and permissions, and real removals still reach the clear through `access_candidates`.
+/// Treating a routine reconnect as invalidation wiped the whole local cache on every sleep/wake
+/// or network blip (issue #1165).
+fn wipes_history(state: &State, event: &Event) -> bool {
+	matches!(event, Event::PermissionsChanged | Event::Unavailable(_))
+		|| matches!(event, Event::RecipientRemoved { user, .. } if state.user.as_ref().is_some_and(|owner| owner.id == *user))
+		|| matches!(event, Event::Reactions(client_core::reactions::Event::Read {channel,result:Err(Failure::Forbidden),..}) if state.selected==Some(*channel))
+		|| matches!(event, Event::HistoryFailed { channel, request, failure: Failure::Forbidden }
+			if state.selected == Some(*channel) && state.request == state.history_request(*request) && state.history_pending)
+}
 fn user_action_notice(event: &Event) -> Option<(ui::design::Level, &'static str)> {
 	let Event::UserAction(client_core::user_actions::Event::Written { action, result, .. }) = event
 	else {
@@ -1374,6 +1394,10 @@ impl Desktop {
 				.and_then(|key| ui::design::Variant::from_key(&key))
 			{
 				ui::design::set_variant(variant);
+			}
+			// Fixture-only accent preview, e.g. `--demo --demo-accent=c084fc`.
+			if let Some(color) = demo_accent() {
+				ui::design::set_primary_color(Some(color));
 			}
 		}
 		ui::design::apply(&cc.egui_ctx);
@@ -1800,6 +1824,10 @@ impl Desktop {
 			messaging.preview_settings(&page);
 		}
 		#[cfg(feature = "demo")]
+		if let Some(color) = demo_accent() {
+			messaging.primary_color = Some(color);
+		}
+		#[cfg(feature = "demo")]
 		if demo && std::env::args().any(|arg| arg == "--demo-deepfilternet") {
 			// Preview voice controls are read-only, so show this Custom suppressor preselected.
 			messaging.voice_processing.edit().suppression =
@@ -1990,7 +2018,8 @@ impl Desktop {
 			messaging.preview_sending(&cc.egui_ctx, &mut state);
 			state.status = "Offline fixture · synthetic pending message; no upload or send";
 		}
-		// `--demo-gifs`, `--demo-gifs=favorites`, `--demo-gifs=trending` or `--demo-gifs=<query>`.
+		// `--demo-gifs`, `--demo-gifs=favorites`, `--demo-gifs=favorites:<query>`,
+		// `--demo-gifs=trending` or `--demo-gifs=<query>`.
 		#[cfg(feature = "demo")]
 		if demo
 			&& let Some(section) = std::env::args().find_map(|arg| {
@@ -2184,6 +2213,9 @@ impl Desktop {
 			} else {
 				CornerPreference::DoNotRound
 			});
+			if window.is_decorated() != messaging.hide_title_bar {
+				window.set_decorations(messaging.hide_title_bar);
+			}
 			align_undecorated_surface(&window);
 		}
 		// The GPU surface and X11 visual are selected at startup. Opaque launches
@@ -3200,7 +3232,7 @@ impl Desktop {
 					use model::Patch;
 					let channel = action.channel();
 					let patch = match action {
-						Action::Leave(_) => None,
+						Action::Leave(_) | Action::AddRecipient { .. } => None,
 						Action::Edit { name, icon, .. } => Some(model::ChannelPatch {
 							user_limit: Patch::Absent,
 							slowmode: Patch::Absent,
@@ -4522,13 +4554,7 @@ impl Desktop {
 			};
 			let mut removed_channels = access_candidates(&self.state, &event.event);
 			removed_channels.retain(|id| self.state.can_read_history(*id));
-			let invalidate = matches!(
-				event.event,
-				Event::Resync | Event::PermissionsChanged | Event::Unavailable(_)
-			) || matches!(&event.event, Event::RecipientRemoved { user, .. } if self.state.user.as_ref().is_some_and(|owner| owner.id == *user))
-				|| matches!(&event.event, Event::Reactions(client_core::reactions::Event::Read {channel,result:Err(Failure::Forbidden),..}) if self.state.selected==Some(*channel))
-				|| matches!(&event.event, Event::HistoryFailed { channel, request, failure: Failure::Forbidden }
-                if self.state.selected == Some(*channel) && self.state.request == self.state.history_request(*request) && self.state.history_pending);
+			let invalidate = wipes_history(&self.state, &event.event);
 			let history_changed = changes_active_history(&self.state, &event.event);
 			if history_changed {
 				match &event.event {
@@ -4870,10 +4896,10 @@ impl Desktop {
 	/// Clip the finished frame to a rounded window shape for the custom Linux title bar.
 	#[cfg(target_os = "linux")]
 	fn round_window_corners(&self, ctx: &egui::Context, frame: &eframe::Frame) {
-		let square = ctx.input(|i| {
-			i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
-		});
-		if !self.messaging.uses_custom_title_bar() || square || !self.window_transparent {
+		if !self.messaging.uses_custom_title_bar()
+			|| viewport_is_square(ctx)
+			|| !self.window_transparent
+		{
 			return;
 		}
 		let Some(state) = frame.wgpu_render_state() else {
@@ -4893,21 +4919,33 @@ impl Desktop {
 			radius,
 		));
 	}
-	fn sync_window_effects(&mut self) {
-		if !self.transparency_available {
-			return;
-		}
+	fn sync_window_effects(&mut self, ctx: &egui::Context) {
 		let effects = ui::design::window_effects();
-		// The custom Linux title bar keeps alpha for its rounded corners.
-		let transparent = effects_transparent() || self.messaging.uses_custom_title_bar();
+		let user_transparent = self.transparency_available && effects_transparent();
+		// The custom Linux title bar keeps alpha only while floating so its rounded corners clip
+		// cleanly; maximized/fullscreen/native-decoration windows stay opaque for direct scanout.
+		let custom_alpha = {
+			#[cfg(target_os = "linux")]
+			{
+				self.messaging.uses_custom_title_bar() && !viewport_is_square(ctx)
+			}
+			#[cfg(not(target_os = "linux"))]
+			{
+				let _ = ctx;
+				false
+			}
+		};
+		let transparent = user_transparent || custom_alpha;
 		if transparent != self.window_transparent {
 			self.window.set_transparent(transparent);
 			self.window_transparent = transparent;
 		}
+		if !self.transparency_available {
+			return;
+		}
 		#[cfg(target_os = "linux")]
 		if let Some(window_blur) = &mut self.window_blur {
-			let square = self.window.is_maximized() || self.window.fullscreen().is_some();
-			let shape = (self.messaging.uses_custom_title_bar() && !square).then(|| {
+			let shape = custom_alpha.then(|| {
 				let size = self
 					.window
 					.inner_size()
@@ -4972,11 +5010,26 @@ fn audio_attachment_rendered(
 	})
 }
 
+#[cfg(target_os = "linux")]
+fn viewport_is_square(ctx: &egui::Context) -> bool {
+	ctx.input(|i| {
+		i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+	})
+}
+
 /// Whether the user's transparency settings, not just the rounded-corner mask, show through.
 fn effects_transparent() -> bool {
 	let (enabled, transparency, _) = ui::design::window_effects();
 	enabled && transparency > 0
 }
+fn paint_only_requester(frame: &eframe::Frame) -> Option<eframe::PaintOnlyRequester> {
+	// `--demo-full-repaints` keeps a repaint per picture, to measure against.
+	static FULL_REPAINTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	let full_repaints = cfg!(feature = "demo")
+		&& *FULL_REPAINTS.get_or_init(|| std::env::args().any(|arg| arg == "--demo-full-repaints"));
+	frame.paint_only_requester().filter(|_| !full_repaints)
+}
+
 impl eframe::App for Desktop {
 	fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
 		if self.window_transparent && effects_transparent() {
@@ -5104,9 +5157,38 @@ impl eframe::App for Desktop {
 		self.instance.release();
 	}
 	/// One UI frame: pumps workers, expires challenges, renders and drains commands.
-	fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+	/// Playing video and animated artwork update their textures in place and present
+	/// the last pass's shapes again: no layout or tessellation per frame.
+	fn paint_only(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) -> bool {
+		// The demo's pending automatic pause is decided in the ui pass.
+		if self.demo_video_autoplay.is_some()
+			|| !self.video.paint_only(self.messaging.video(), ctx)
+			|| !self.voice.paint_only(ctx)
+		{
+			return false;
+		}
+		let (ok, next) = self
+			.messaging
+			.paint_only_animations(ctx, gpu_video::update_egui_texture);
+		if !ok {
+			return false;
+		}
+		if let Some(delay) = next
+			&& let Some(presenter) = paint_only_requester(frame)
+		{
+			presenter.request_after(delay);
+		}
+		true
+	}
+	fn keep_paint(&self) -> bool {
+		self.video.active() || self.voice.shows_video() || self.messaging.has_active_animations()
+	}
+	fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
 		// Last frame's shapes are painted; video textures retired since then can go.
 		gpu_video::collect();
+		let presenter = paint_only_requester(frame);
+		self.video.set_presenter(presenter.clone());
+		self.voice.set_presenter(presenter);
 		// `raw_input_hook` samples placements before the pass begins, where a requested repaint
 		// can be dropped when the pass starts, so the frame that saves a resting one is asked here.
 		// Every pass asks: a discarded pass's request would arrive stale and be ignored.
@@ -5457,10 +5539,14 @@ impl eframe::App for Desktop {
 		#[cfg_attr(not(target_os = "linux"), allow(unused_variables))] frame: &mut eframe::Frame,
 	) {
 		let ctx = ui.ctx().clone();
+		self.messaging.begin_animation_pass(
+			ctx.cumulative_pass_nr(),
+			paint_only_requester(frame).is_some(),
+		);
 		self.tray_window.ui(&ctx);
 		// Change native hints before drawing, so the clear color and panel alpha
 		// agree for the whole frame. OS calls happen only when an effect changes.
-		self.sync_window_effects();
+		self.sync_window_effects(&ctx);
 		let (close_requested, dropped) = ctx.input_mut(|input| {
 			(
 				input.viewport().close_requested(),
@@ -5567,6 +5653,7 @@ impl eframe::App for Desktop {
 			self.messaging.attachment_previews = self.uploads.previews();
 			self.messaging.attachment_files = self.uploads.files();
 			self.messaging.attachment_keys = self.uploads.selection_keys();
+			self.messaging.attachment_spoilers = self.uploads.spoilers();
 			self.messaging.stage_pending_upload(&ctx, &command);
 			if let Command::Send { channel, .. } = &command {
 				self.messaging.draft_changes.push(*channel);
@@ -5618,6 +5705,7 @@ impl eframe::App for Desktop {
 			self.messaging.attachment_previews = self.uploads.previews();
 			self.messaging.attachment_files = self.uploads.files();
 			self.messaging.attachment_keys = self.uploads.selection_keys();
+			self.messaging.attachment_spoilers = self.uploads.spoilers();
 		}
 		// Validate identity before any decode request after navigation or selection changes.
 		self.messaging.validate_attachment_view(&self.state);
@@ -5765,7 +5853,9 @@ impl eframe::App for Desktop {
 						.inner_margin(egui::Margin::symmetric(16, 0)),
 				)
 				.show(ui, |ui| {
-					ui::design::window_drag(ui, ui.max_rect());
+					if !self.messaging.hide_title_bar {
+						ui::design::window_drag(ui, ui.max_rect());
+					}
 					ui.horizontal_centered(|ui| {
 						let (rect, _) =
 							ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
@@ -5924,6 +6014,7 @@ impl eframe::App for Desktop {
 					self.fixture_only || self.state.demo,
 				);
 			}
+			self.video.sync(player);
 			// Posters download attachments too, so they follow the playback session gate.
 			if !self.state.demo && self.state.auth != AuthState::Authenticated {
 				player.poster_queue.clear();
@@ -6010,12 +6101,16 @@ impl eframe::App for Desktop {
 					self.messaging.external_upload.complete(Err(error));
 				}
 			}
+			for (key, spoiler) in std::mem::take(&mut self.messaging.attachment_spoiler_requests) {
+				self.uploads.set_spoiler(key, spoiler);
+			}
 			if let Some(index) = self.messaging.remove_attachment_index.take() {
 				self.uploads.remove_at(index);
 				if self.state.demo {
 					self.messaging.attachment = None;
 					self.messaging.attachment_files.clear();
 					self.messaging.attachment_previews.clear();
+					self.messaging.attachment_spoilers.clear();
 				}
 			}
 			if std::mem::take(&mut self.messaging.remove_attachment_requested) {
@@ -6023,6 +6118,7 @@ impl eframe::App for Desktop {
 				self.messaging.attachment = None;
 				self.messaging.attachment_files.clear();
 				self.messaging.attachment_previews.clear();
+				self.messaging.attachment_spoilers.clear();
 			}
 			if std::mem::take(&mut self.messaging.cancel_upload_requested) {
 				// The timeline row cancels its own upload, not files loading for the next message.
@@ -6262,6 +6358,15 @@ impl eframe::App for Desktop {
 				{
 					self.messaging.accept_avatar(&ctx, key, None);
 				}
+			}
+			// Return freed heap pages promptly after large idle artwork/animation evictions.
+			if self.messaging.take_freed_memory_bytes() >= 4 * 1024 * 1024 {
+				platform::memory::release_freed_memory();
+			}
+			if let Some(delay) = self.messaging.take_animation_paint_only()
+				&& let Some(presenter) = paint_only_requester(frame)
+			{
+				presenter.request_after(delay);
 			}
 			// Idle frames are freed, and stalled image placeholders give way to fallback art, on a
 			// pass, so an otherwise idle window wakes once for them.
@@ -6510,7 +6615,8 @@ impl eframe::App for Desktop {
 		}
 		ui::design::window_resize_if(
 			&ctx,
-			cfg!(target_os = "windows") || self.messaging.uses_custom_title_bar(),
+			(cfg!(target_os = "windows") && !self.messaging.hide_title_bar)
+				|| self.messaging.uses_custom_title_bar(),
 		);
 		#[cfg(target_os = "linux")]
 		self.round_window_corners(&ctx, frame);
@@ -6529,6 +6635,31 @@ fn plaintext_login_dir() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	#[test]
+	fn gateway_resync_keeps_cached_history_while_revoked_access_still_clears_it() {
+		let mut state = test_support::demo_state();
+		// A reconnect after READY revokes nothing, so it must not erode the account's cache.
+		assert!(!wipes_history(&state, &Event::Resync));
+		assert!(!wipes_history(&state, &Event::Resumed));
+		// Access loss keeps the account-wide clear that real removals already queue.
+		assert!(wipes_history(&state, &Event::PermissionsChanged));
+		assert!(wipes_history(&state, &Event::Unavailable(model::Id(7))));
+		let channel = state.selected.unwrap();
+		state.history_pending = true;
+		let request = state.request;
+		let forbidden = |channel, request| Event::HistoryFailed {
+			channel,
+			request,
+			failure: Failure::Forbidden,
+		};
+		assert!(wipes_history(&state, &forbidden(channel, request)));
+		// A forbidden read of another conversation, or one nobody awaits, is not a revocation.
+		state.selected = Some(model::Id(8));
+		assert!(!wipes_history(&state, &forbidden(channel, request)));
+		state.selected = Some(channel);
+		state.history_pending = false;
+		assert!(!wipes_history(&state, &forbidden(channel, request)));
+	}
 	#[test]
 	fn minimizing_keeps_attachment_audio_playing() {
 		use MediaStop::{Everything, Nothing, VideoOnly};

@@ -57,6 +57,7 @@ general-custom-title-bar = Vlastní záhlaví okna
 general-custom-title-bar-description = Nahradí systémový titulní pruh záhlavím Serein ve stylu GTK 4.
 general-hide-title-bar = Skrýt titulní pruh Sereinu
 general-hide-title-bar-description = Místo něj použije systémový titulní pruh a tlačítka okna.
+general-hide-title-bar-driver-required = Vyžadováno ve Windows s Intel OpenGL, aby obsah okna správně lícoval s jeho rámem.
 general-keep-menu-bar = Ponechat Serein v řádku nabídek
 general-keep-system-tray = Ponechat Serein v oznamovací oblasti
 general-menu-bar-description = Zavřením okna zůstane Serein v řádku nabídek. Ukončíte ho z jeho nabídky.
@@ -314,6 +315,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Nedostupné pro s
 # Context: open_original
 attachments-open-original-open-original = Otevřít originál…
 # Context: pending_card
+attachments-mark-spoiler = Označit přílohu jako spoiler
+attachments-remove-spoiler = Zrušit označení spoileru
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Odstraňte přílohu
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Náhled v plné velikosti není k dispozici
@@ -2165,6 +2169,7 @@ profiles-more-menu-unblock = Odblokovat
 profiles-more-menu-unmute = Zrušit ztlumení
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Zobrazit zbývající role
+profiles-role-chips-add-role = Přidat roli
 # Context: server_tag
 profiles-server-tag-server = server
 # Context: server_tag
@@ -4349,6 +4354,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Push to talk
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Potvrdit před přepnutím hovorů
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Zeptat se před opuštěním aktuálního hovoru kvůli připojení k jinému.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Snižte zvuk reproduktoru zachycovaný vaším mikrofonem.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Odstraňuje hluk z klávesnice, ventilátoru a místnosti z mikrofonu.
@@ -5068,3 +5077,8 @@ moderation-confirm-ban = Zabanovat
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Tento zásuvný modul zatím nemá co zobrazit.
+
+group-add-title = Přidat přátele do soukromé konverzace
+group-add-subtitle = Vyberte přítele, kterého chcete přidat do této skupiny.
+group-add-full = Tato skupina dosáhla limitu 10 osob.
+group-add-confirm = Přidat přítele

@@ -312,6 +312,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Sentetik ataşman
 # Context: open_original
 attachments-open-original-open-original = Orijinali aç…
 # Context: pending_card
+attachments-mark-spoiler = Eki spoiler olarak işaretle
+attachments-remove-spoiler = Spoiler işaretini kaldır
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Eki kaldır
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Tam boyutlu önizleme kullanılamıyor
@@ -898,6 +901,8 @@ emoji-picker-search-emoji = Mükemmel emojiyi bulun
 # Context: popup
 emoji-picker-search-emoji-label = Emojiyi ada göre ara
 # Context: popup
+emoji-picker-search-favorites = Favorilerde ara
+emoji-picker-search-favorites-label = Favori GIF'lerde ara
 emoji-picker-search-gifs-label = KLIPY'de GIF arayın
 # Context: popup
 emoji-picker-search-klipy = KLIPY'de ara
@@ -2138,6 +2143,7 @@ profiles-more-menu-unblock = Engellemeyi kaldır
 profiles-more-menu-unmute = Sesini açmak
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Kalan rolleri göster
+profiles-role-chips-add-role = Rol ekle
 # Context: server_tag
 profiles-server-tag-server = sunucu
 # Context: server_tag
@@ -4307,6 +4313,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Konuşmak için bas
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Arama değiştirmeden önce onay iste
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Başka bir aramaya katılmak için mevcut aramadan ayrılmadan önce sor.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Mikrofonunuzun aldığı hoparlör sesini azaltın.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Mikrofonunuzdan klavye, fan ve oda gürültüsünü ortadan kaldırır.
@@ -4926,3 +4936,8 @@ moderation-confirm-ban = Yasakla
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Bu eklentinin henüz gösterecek bir şeyi yok.
+
+group-add-title = DM'e arkadaş ekle
+group-add-subtitle = Bu gruba eklemek için bir arkadaş seç.
+group-add-full = Bu grup 10 kişilik sınıra ulaştı.
+group-add-confirm = Arkadaş Ekle

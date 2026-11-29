@@ -865,7 +865,7 @@ impl State {
 		}
 		self.open_dm(user.id, false)
 	}
-	fn dm_target_allowed(&self, user: Id, friend_only: bool) -> bool {
+	pub(crate) fn dm_target_allowed(&self, user: Id, friend_only: bool) -> bool {
 		user.0 != 0
 			&& self.user.as_ref().is_some_and(|owner| owner.id != user)
 			&& self.user_blocked(user) == Some(false)
@@ -1353,6 +1353,7 @@ impl State {
 									name: "Unknown user".into(),
 									avatar: None,
 									discriminator: 0,
+									username: None,
 									primary_guild: None,
 									cosmetics: None,
 									webhook: false,
@@ -2853,6 +2854,7 @@ mod tests {
 	/// Synthetic authenticated state for user-action tests.
 	fn state() -> State {
 		let user = |id| model::User {
+			username: None,
 			primary_guild: None,
 			cosmetics: None,
 			id: Id(id),

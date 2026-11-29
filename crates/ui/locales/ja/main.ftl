@@ -312,6 +312,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = 合成アタッ�
 # Context: open_original
 attachments-open-original-open-original = オリジナルを開く…
 # Context: pending_card
+attachments-mark-spoiler = 添付ファイルをネタバレとしてマーク
+attachments-remove-spoiler = ネタバレ指定を解除
+attachments-spoiler-label = ネタバレ
 attachments-pending-card-remove-attachment = 添付ファイルを削除する
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = フルサイズのプレビューを表示できません
@@ -2138,6 +2141,7 @@ profiles-more-menu-unblock = ブロックを解除する
 profiles-more-menu-unmute = ミュートを解除する
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = 残りの役割を表示
+profiles-role-chips-add-role = ロールを追加
 # Context: server_tag
 profiles-server-tag-server = サーバ
 # Context: server_tag
@@ -4307,6 +4311,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = プッシュして話す
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = 通話を切り替える前に確認する
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = 現在の通話を退出して別の通話に参加する前に確認します。
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = マイクが拾うスピーカーの音声を減らします。
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = キーボード、ファン、室内のノイズをマイクから除去します。
@@ -4923,3 +4931,8 @@ moderation-confirm-ban = BAN
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = このプラグインにはまだ表示するものがありません。
+
+group-add-title = DMに友達を追加
+group-add-subtitle = このグループに追加する友達を選んでください。
+group-add-full = このグループは上限の10人に達しています。
+group-add-confirm = 友達を追加

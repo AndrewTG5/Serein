@@ -349,20 +349,16 @@ impl Desktop {
 		egui::CentralPanel::default()
 			.frame(egui::Frame::NONE.fill(ui::design::window_palette(ui).canvas))
 			.show(ui, |ui| {
-				ui::design::window_drag(ui, ui.max_rect());
+				if !self.messaging.hide_title_bar {
+					ui::design::window_drag(ui, ui.max_rect());
+				}
+				let custom_windows_controls =
+					ui::design::WINDOW_CONTROLS_WIDTH > 0.0 && !self.messaging.hide_title_bar;
 				egui::Frame::NONE
 					.inner_margin(egui::Margin {
 						left: 16,
-						right: if ui::design::WINDOW_CONTROLS_WIDTH > 0.0 {
-							0
-						} else {
-							16
-						},
-						top: if ui::design::WINDOW_CONTROLS_WIDTH > 0.0 {
-							0
-						} else {
-							16
-						},
+						right: if custom_windows_controls { 0 } else { 16 },
+						top: if custom_windows_controls { 0 } else { 16 },
 						bottom: 0,
 					})
 					.show(ui, |ui| {
@@ -464,7 +460,9 @@ impl Desktop {
 					.frame(egui::Frame::NONE)
 					.show(ui, |ui| {
 						// Drag first: later widgets win hit testing, so the header buttons stay clickable.
-						ui::design::window_drag(ui, ui.max_rect());
+						if !self.messaging.hide_title_bar {
+							ui::design::window_drag(ui, ui.max_rect());
+						}
 						ui.horizontal_centered(|ui| {
 							ui.add_space(16.0);
 							app_mark(ui, 20.0);

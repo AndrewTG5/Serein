@@ -312,6 +312,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = 合成附件无�
 # Context: open_original
 attachments-open-original-open-original = 打开原始文件…
 # Context: pending_card
+attachments-mark-spoiler = 将附件标记为剧透
+attachments-remove-spoiler = 取消附件剧透标记
+attachments-spoiler-label = 剧透
 attachments-pending-card-remove-attachment = 移除附件
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = 无法显示原尺寸预览
@@ -2167,6 +2170,7 @@ profiles-more-menu-unblock = 解除屏蔽
 profiles-more-menu-unmute = 取消静音
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = 显示其他身份组
+profiles-role-chips-add-role = 添加身份组
 # Context: server_tag
 profiles-server-tag-server = 服务器
 # Context: server_tag
@@ -4345,6 +4349,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = 按住说话
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = 切换通话前确认
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = 离开当前通话并加入另一个通话前先询问。
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = 减少麦克风收到的扬声器声音。
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = 移除你麦克风中的键盘、风扇与室内噪音。
@@ -5037,3 +5045,8 @@ moderation-confirm-ban = 封禁
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = 此插件暂时没有可显示的内容。
+
+group-add-title = 添加朋友到私信
+group-add-subtitle = 选择要添加到此群组的朋友。
+group-add-full = 此群组已达到 10 人上限。
+group-add-confirm = 添加朋友

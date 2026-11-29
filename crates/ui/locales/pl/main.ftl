@@ -311,6 +311,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Niedostępne dla 
 # Context: open_original
 attachments-open-original-open-original = Otwórz oryginał…
 # Context: pending_card
+attachments-mark-spoiler = Oznacz załącznik jako spoiler
+attachments-remove-spoiler = Usuń oznaczenie spoilera
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Usuń załącznik
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Podgląd w pełnym rozmiarze jest niedostępny
@@ -2137,6 +2140,7 @@ profiles-more-menu-unblock = Odblokować
 profiles-more-menu-unmute = Wyłącz wyciszenie
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Pokaż pozostałe role
+profiles-role-chips-add-role = Dodaj rolę
 # Context: server_tag
 profiles-server-tag-server = serwer
 # Context: server_tag
@@ -4316,6 +4320,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Naciśnij, aby porozmawiać
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Potwierdzaj przed przełączeniem rozmów
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Pytaj przed opuszczeniem bieżącej rozmowy w celu dołączenia do innej.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Zmniejsz dźwięk głośnika odbierany przez mikrofon.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Usuwa dźwięki klawiatury, wentylatora i pomieszczenia z mikrofonu.
@@ -4942,3 +4950,8 @@ moderation-confirm-ban = Zbanuj
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Ta wtyczka nie ma jeszcze nic do pokazania.
+
+group-add-title = Dodaj znajomych do DM
+group-add-subtitle = Wybierz znajomego, którego chcesz dodać do tej grupy.
+group-add-full = Ta grupa osiągnęła limit 10 osób.
+group-add-confirm = Dodaj znajomego

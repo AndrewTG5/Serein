@@ -57,6 +57,7 @@ general-custom-title-bar = 사용자 지정 제목 표시줄
 general-custom-title-bar-description = 시스템 제목 표시줄을 Serein의 GTK 4 스타일 헤더로 바꿉니다.
 general-hide-title-bar = Serein 제목 표시줄 숨기기
 general-hide-title-bar-description = 대신 시스템 제목 표시줄과 창 버튼을 사용합니다.
+general-hide-title-bar-driver-required = 창 내용이 프레임과 올바르게 정렬되도록 Windows의 Intel OpenGL에서 필요합니다.
 general-keep-menu-bar = 메뉴 막대에 Serein 유지
 general-keep-system-tray = 시스템 트레이에 Serein 유지
 general-menu-bar-description = 창을 닫아도 Serein이 메뉴 막대에 남습니다. 완전히 종료하려면 메뉴에서 종료를 선택하세요.
@@ -315,6 +316,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = 테스트용 첨�
 # Context: open_original
 attachments-open-original-open-original = 원본 열기…
 # Context: pending_card
+attachments-mark-spoiler = 첨부 파일을 스포일러로 표시
+attachments-remove-spoiler = 첨부 파일의 스포일러 표시 해제
+attachments-spoiler-label = 스포일러
 attachments-pending-card-remove-attachment = 첨부 파일 제거
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = 전체 크기 미리보기를 사용할 수 없음
@@ -923,6 +927,8 @@ emoji-picker-search-emoji = 딱 맞는 이모지 찾기
 # Context: popup
 emoji-picker-search-emoji-label = 이름으로 이모지 검색
 # Context: popup
+emoji-picker-search-favorites = 즐겨찾기 검색
+emoji-picker-search-favorites-label = 즐겨찾기 GIF 검색
 emoji-picker-search-gifs-label = KLIPY에서 GIF 검색
 # Context: popup
 emoji-picker-search-klipy = KLIPY 검색
@@ -1601,6 +1607,7 @@ keybinds-custom-section-add-extra-shortcuts-for-any-action-each-key-or-mouse-but
 keybinds-custom-section-custom-bindings = 사용자 지정 단축키
 # Context: row
 keybinds-row-global = 전역
+keybinds-side-modifier-needs-global = 이 키를 사용하려면 전역 단축키 활성화를 켜세요.
 # Context: row
 keybinds-row-reset = 초기화
 # Context: show_voice
@@ -2173,6 +2180,7 @@ profiles-more-menu-unblock = 차단 해제
 profiles-more-menu-unmute = 알림 켜기
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = 나머지 역할 표시
+profiles-role-chips-add-role = 역할 추가
 # Context: server_tag
 profiles-server-tag-server = 서버
 # Context: server_tag
@@ -2268,6 +2276,12 @@ reading-chat-reading-settings-scrolling = 스크롤
 # Context: chat_reading_settings
 reading-chat-reading-settings-scrolling-speed = 스크롤 속도
 # Context: chat_reading_settings
+reading-chat-reading-settings-show-server-tags = 채팅에 서버 태그 표시
+# Context: chat_reading_settings
+reading-chat-reading-settings-show-server-tags-description = 메시지에서 이름 옆에 사용자가 착용한 서버 태그를 표시합니다.
+# Context: chat_reading_settings
+reading-chat-reading-settings-show-server-tags-hidden-everywhere = 외관 › 서버 태그가 꺼져 있어 사용할 수 없습니다.
+# Context: chat_reading_settings
 reading-chat-reading-settings-smooth-scrolling = 부드러운 스크롤
 # Context: chat_reading_settings
 reading-chat-reading-settings-compact-message-spacing = 간결한 메시지
@@ -2345,6 +2359,27 @@ screen-source-list-no-screens-or-windows-are-available-yet = 아직 사용 가�
 search-filters-choices-any = 모두
 # Context: show
 search-filters-show-add-date = + 날짜 추가
+search-date-heading = 날짜
+search-date-help = 메시지를 보낸 날짜
+search-date-before = 이전
+search-date-after = 이후
+search-date-during = 해당 날짜
+search-date-remove = 날짜 삭제
+search-date-previous-month = 이전 달
+search-date-next-month = 다음 달
+search-date-invalid = 2015년 1월 1일 이후의 날짜를 선택하세요.
+search-date-invalid-range = 시작 날짜는 종료 날짜보다 앞서야 합니다.
+search-date-month-year = { $year }년 { $count }월
+search-date-weekday =
+    { $count ->
+        [0] 일
+        [1] 월
+        [2] 화
+        [3] 수
+        [4] 목
+        [5] 금
+        *[6] 토
+    }
 # Context: show
 search-filters-show-any = 모두
 # Context: show
@@ -4352,6 +4387,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = 눌러서 말하기
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = 통화를 전환하기 전에 확인
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = 현재 통화에서 나가 다른 통화에 참여하기 전에 확인합니다.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = 마이크에 들어오는 스피커 소리를 줄입니다.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = 마이크의 키보드, 팬, 실내 잡음을 제거합니다.
@@ -5005,7 +5044,7 @@ settings-cosmetics-all-description = 아래 항목을 모두 한 번에 설정�
 settings-cosmetics-gradient-names = 그라데이션 이름
 settings-cosmetics-gradient-names-description = 여러 색상을 혼합한 역할 및 Nitro 이름입니다. 끄면 첫 번째 색상으로 표시합니다.
 settings-cosmetics-clan-tags = 서버 태그
-settings-cosmetics-clan-tags-description = 이름 옆에 표시하는 서버 태그입니다.
+settings-cosmetics-clan-tags-description = 프로필, 멤버 목록, 메시지에서 이름 옆에 사용자가 착용한 서버 태그입니다.
 main-sign-in-rate-limited-detail = Discord가 로그인 요청을 제한하고 있습니다. 잠시 기다린 후 다시 시도하세요. 그 전에 재시도하면 대기 시간이 더 길어질 수 있습니다.
 
 # Avatar badge while someone is typing.
@@ -5196,3 +5235,8 @@ native-login-web-open = Discord 로그인 페이지 열기
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = 이 플러그인은 아직 표시할 항목이 없습니다.
+
+group-add-title = DM에 친구 추가
+group-add-subtitle = 이 그룹에 추가할 친구를 선택하세요.
+group-add-full = 이 그룹은 최대 인원인 10명에 도달했습니다.
+group-add-confirm = 친구 추가

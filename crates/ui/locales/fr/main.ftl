@@ -311,6 +311,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Indisponible pour
 # Context: open_original
 attachments-open-original-open-original = Ouvrir l'original…
 # Context: pending_card
+attachments-mark-spoiler = Marquer la pièce jointe comme spoiler
+attachments-remove-spoiler = Retirer le marquage spoiler
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Supprimer la pièce jointe
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Aperçu en taille réelle indisponible
@@ -2137,6 +2140,7 @@ profiles-more-menu-unblock = Débloquer
 profiles-more-menu-unmute = Activer le son
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Afficher les rôles restants
+profiles-role-chips-add-role = Ajouter un rôle
 # Context: server_tag
 profiles-server-tag-server = serveur
 # Context: server_tag
@@ -4313,6 +4317,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Pousser pour parler
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Confirmer avant de changer d'appel
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Demander avant de quitter votre appel en cours pour en rejoindre un autre.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Réduisez le son du haut-parleur capté par votre microphone.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Supprime le bruit du clavier, du ventilateur et de la pièce de votre microphone.
@@ -4940,3 +4948,8 @@ moderation-confirm-ban = Bannir
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Ce module n'a encore rien à afficher.
+
+group-add-title = Ajouter des amis au DM
+group-add-subtitle = Choisissez un ami à ajouter à ce groupe.
+group-add-full = Ce groupe a atteint la limite de 10 personnes.
+group-add-confirm = Ajouter un ami

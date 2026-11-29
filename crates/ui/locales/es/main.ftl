@@ -311,6 +311,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = No disponible par
 # Context: open_original
 attachments-open-original-open-original = Abrir original…
 # Context: pending_card
+attachments-mark-spoiler = Marcar el archivo adjunto como spoiler
+attachments-remove-spoiler = Quitar la marca de spoiler
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Quitar archivo adjunto
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Vista previa a tamaño completo no disponible
@@ -2137,6 +2140,7 @@ profiles-more-menu-unblock = Desatascar
 profiles-more-menu-unmute = Dejar de silenciar
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = Mostrar roles restantes
+profiles-role-chips-add-role = Añadir rol
 # Context: server_tag
 profiles-server-tag-server = servidor
 # Context: server_tag
@@ -4313,6 +4317,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = Empuja para hablar
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = Confirmar antes de cambiar de llamada
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = Preguntar antes de salir de tu llamada actual para unirte a otra.
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = Reduzca el audio del altavoz captado por su micrófono.
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = Elimina el ruido del teclado, el ventilador y la habitación de su micrófono.
@@ -4943,3 +4951,8 @@ moderation-confirm-ban = Banear
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Este complemento todavía no tiene nada que mostrar.
+
+group-add-title = Agregar amigos al MD
+group-add-subtitle = Elige un amigo para agregarlo a este grupo.
+group-add-full = Este grupo ha alcanzado el límite de 10 personas.
+group-add-confirm = Agregar amigo

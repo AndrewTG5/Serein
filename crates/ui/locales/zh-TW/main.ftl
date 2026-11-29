@@ -312,6 +312,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = 合成附件無�
 # Context: open_original
 attachments-open-original-open-original = 開啟原始檔案…
 # Context: pending_card
+attachments-mark-spoiler = 將附件標記為暴雷內容
+attachments-remove-spoiler = 取消附件的暴雷標記
+attachments-spoiler-label = 暴雷內容
 attachments-pending-card-remove-attachment = 移除附件
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = 無法顯示原尺寸預覽
@@ -2167,6 +2170,7 @@ profiles-more-menu-unblock = 解除封鎖
 profiles-more-menu-unmute = 取消靜音
 # Context: role_chips
 profiles-role-chips-show-remaining-roles = 顯示其他身分組
+profiles-role-chips-add-role = 新增身分組
 # Context: server_tag
 profiles-server-tag-server = 伺服器
 # Context: server_tag
@@ -4345,6 +4349,10 @@ voice-voice-processing-controls-open-microphone-mute-and-push-to-talk-still-appl
 # Context: voice_processing_controls
 voice-voice-processing-controls-push-to-talk = 按住說話
 # Context: voice_processing_controls
+voice-voice-processing-controls-confirm-before-switching-calls = 切換通話前確認
+# Context: voice_processing_controls
+voice-voice-processing-controls-ask-before-leaving-your-current-call-to-join-another = 離開目前通話並加入另一個通話前先詢問。
+# Context: voice_processing_controls
 voice-voice-processing-controls-reduce-speaker-audio-picked-up-by-your-microphone = 減少麥克風收進的喇叭聲音。
 # Context: voice_processing_controls
 voice-voice-processing-controls-removes-keyboard-fan-and-room-noise-from-your-microphone = 移除你麥克風中的鍵盤、風扇與室內噪音。
@@ -5037,3 +5045,8 @@ moderation-confirm-ban = 停權
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = 此擴充功能目前沒有可顯示的內容。
+
+group-add-title = 新增朋友到私訊
+group-add-subtitle = 選擇要新增到此群組的朋友。
+group-add-full = 此群組已達 10 人上限。
+group-add-confirm = 新增朋友

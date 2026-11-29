@@ -571,6 +571,15 @@ impl ClientState {
 					|| c.recipients.iter().any(|recipient| recipient.id == user))
 		})
 	}
+	/// Whether an already-started screen share may keep going. A Gateway outage is not a
+	/// revocation: RESUME replays permission changes, and a fresh READY ends the call itself.
+	/// New shares must still use `can_stream`, which also requires a live Gateway.
+	pub fn has_stream_access(&self, channel: Id) -> bool {
+		!self.demo
+			&& self.auth == AuthState::Authenticated
+			&& self.has_voice_access(channel)
+			&& self.permission(channel, model::permissions::STREAM) == Some(true)
+	}
 	pub fn start_call(&mut self, channel: Id, ring: bool) -> Option<crate::Command> {
 		self.start_call_with_mute(channel, ring, false, false)
 	}
@@ -1390,6 +1399,7 @@ mod tests {
 				webhook: false,
 				kind: Default::default(),
 				discriminator: 0,
+				username: None,
 				primary_guild: None,
 				cosmetics: None,
 			}),
@@ -1622,6 +1632,7 @@ mod tests {
 				auth: AuthState::Authenticated,
 				gateway_connected: true,
 				user: Some(User {
+					username: None,
 					primary_guild: None,
 					cosmetics: None,
 					id: Id(1),
@@ -1786,6 +1797,7 @@ mod tests {
 			oversized.member = Some(Member {
 				roles: vec![],
 				user: User {
+					username: None,
 					primary_guild: None,
 					cosmetics: None,
 					id: Id(2),
@@ -1899,6 +1911,7 @@ mod tests {
 				auth: AuthState::Authenticated,
 				gateway_connected: true,
 				user: Some(User {
+					username: None,
 					primary_guild: None,
 					cosmetics: None,
 					id: Id(1),
@@ -2047,6 +2060,7 @@ mod tests {
 			auth: AuthState::Authenticated,
 			gateway_connected: true,
 			user: Some(User {
+				username: None,
 				primary_guild: None,
 				cosmetics: None,
 				id: Id(1),
@@ -2067,6 +2081,7 @@ mod tests {
 				position: 0,
 				kind: 1,
 				recipients: vec![User {
+					username: None,
 					primary_guild: None,
 					cosmetics: None,
 					id: Id(3),
@@ -2316,6 +2331,7 @@ mod tests {
 				auth: AuthState::Authenticated,
 				gateway_connected: true,
 				user: Some(User {
+					username: None,
 					primary_guild: None,
 					cosmetics: None,
 					id: Id(1),
@@ -2336,6 +2352,7 @@ mod tests {
 					position: 0,
 					kind: 1,
 					recipients: vec![User {
+						username: None,
 						primary_guild: None,
 						cosmetics: None,
 						id: Id(3),
