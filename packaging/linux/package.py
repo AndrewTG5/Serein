@@ -125,7 +125,7 @@ def native_package(root, application_version, format):
 def arch_package(temporary, stage, application_version, libraries):
     # pacman's letter suffix sorts below the final version; '_' sorts above it.
     version = application_version.replace("-", "pre.", 1).replace("-", ".")
-    depends = {"vulkan-icd-loader", "libglvnd", "libxkbcommon",
+    depends = {"vulkan-icd-loader", "libxkbcommon",
                "wayland", "dbus", "xdg-desktop-portal",
                "gst-plugins-good", "gst-plugins-base", "gst-plugin-pipewire"}
     # Resolve linked libraries to the native pacman package/version (ABI floor).

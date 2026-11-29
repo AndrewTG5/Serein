@@ -171,8 +171,21 @@ When merging upstream, maintain these intentional fork decisions:
   - Windows 10 (<20348) multi-lane per-app WASAPI audio fallback (`RtlGetVersion` / `#[link(name = "ntdll")]`)
     and Windows ARM64 (`boringssl-arm64-msvc.cmake`) are removed. Always use Win11
     `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` for display share audio.
-  - Keep Windows DX12 default, WGC screen capture, Media Foundation hardware video encode/decode,
-    and `timer.rs`.
+  - Keep WGC screen capture, Media Foundation hardware video encode/decode, and `timer.rs`.
+- **Vulkan-only graphics API & no Windows transparency/blur:**
+  - `eframe` uses `wgpu_no_default_features` and `apps/desktop` pulls `wgpu` directly with only
+    `std`, `parking_lot`, `vulkan`, and `wgsl` (no DX12, OpenGL/GLES, Metal, WebGPU, or WebGL).
+  - `apps/desktop/src/gpu.rs` forces `wgpu::Backends::VULKAN` and sets
+    `wgpu::MemoryHints::MemoryUsage` unconditionally.
+  - `crates/model/src/graphics.rs` (`GraphicsApi`, `GpuPreference`),
+    `AppPreferences::{graphics_api, gpu_preference}`, `MessagingUi::{gpu_preference, graphics_api,
+    startup_graphics_api, available_graphics_apis, graphics_api_env_override}`, and the Settings ->
+    General -> Graphics section are removed; `MessagingUi::gpu_adapter` and simplified
+    `diagnostic_info()` remain.
+  - Windows transparency and DWM Acrylic blur (`crates/platform/src/window_effects/dwm.rs`,
+    `Win32_Graphics_Dwm`, Windows `Window effects` Appearance UI, and Windows Setup `Window` step)
+    are removed while `platform::window_effects::visual_styles()` (`IsAppThemed`) for Windows 11
+    rounded corners and Linux Wayland transparency/blur remain.
 - **No steady refresh rate / G-SYNC detection:** `platform::gsync` (`nvapi64.dll` VRR detection),
   `AppPreferences::{steady_refresh_rate, steady_refresh_prompted}`, `MessagingUi::show_steady_refresh_prompt`,
   the General -> Graphics `Steady refresh rate` toggle, continuous VRR repaint loop, and

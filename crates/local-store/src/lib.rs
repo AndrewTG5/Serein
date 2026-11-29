@@ -79,10 +79,6 @@ pub struct AppPreferences {
 	pub voice_output: Option<String>,
 	pub input_percent: u16,
 	pub output_percent: u16,
-	/// Which GPU renders the window; applied on the next start.
-	pub gpu_preference: model::GpuPreference,
-	/// Preferred graphics API; applied on restart, with Automatic as a driver fallback.
-	pub graphics_api: model::GraphicsApi,
 	/// Device-local, account-independent keyboard bindings.
 	pub keybinds: model::Keybinds,
 	/// Expanded server folders, bounded so one device preference stays small.
@@ -136,8 +132,6 @@ impl Default for AppPreferences {
 			voice_output: None,
 			input_percent: 100,
 			output_percent: 100,
-			gpu_preference: Default::default(),
-			graphics_api: Default::default(),
 			keybinds: Default::default(),
 			expanded_folders: Vec::new(),
 			user_volumes: Vec::new(),
@@ -2312,8 +2306,6 @@ mod tests {
 			voice_deafened: true,
 			voice_input: Some("synthetic microphone".into()),
 			output_percent: 75,
-			gpu_preference: model::GpuPreference::PowerSaving,
-			graphics_api: model::GraphicsApi::OpenGl,
 			..Default::default()
 		};
 		store.save_app_preferences(&value).unwrap();
@@ -2357,13 +2349,8 @@ mod tests {
 			store.app_preferences().unwrap().voice_input.as_deref(),
 			Some("synthetic microphone")
 		);
-		assert_eq!(
-			store.app_preferences().unwrap().gpu_preference,
-			model::GpuPreference::PowerSaving
-		);
 		// Older rows show no cosmetics (they are opt-in) and keep the historical budgets.
 		let legacy: AppPreferences = serde_json::from_str("{}").unwrap();
-		assert_eq!(legacy.graphics_api, model::GraphicsApi::Automatic);
 		assert_eq!(legacy.cosmetics, model::CosmeticPreferences::default());
 		assert_eq!(legacy.image_cache, model::CachePreferences::default());
 		assert_eq!(legacy.time_format, model::TimeFormat::Auto);
@@ -2413,12 +2400,7 @@ mod tests {
 					],
 				)
 				.unwrap();
-			assert_eq!(
-				store.app_preferences().unwrap().gpu_preference,
-				model::GpuPreference::Automatic
-			);
-			let saved = store.app_preferences().unwrap();
-			assert_eq!(saved.graphics_api, model::GraphicsApi::Automatic);
+			assert_eq!(store.app_preferences().unwrap(), legacy);
 		}
 	}
 	use super::*;

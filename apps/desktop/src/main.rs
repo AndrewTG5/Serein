@@ -467,27 +467,18 @@ fn main() -> eframe::Result {
 			("arch", std::env::consts::ARCH.into()),
 		],
 	);
-	let (
-		gpu_preference,
-		graphics_api,
-		transparency_available,
-		hide_window_decorations,
-		window_geometry,
-		custom_title_bar,
-	) = {
+	let (transparency_available, hide_window_decorations, window_geometry, custom_title_bar) = {
 		// First launch has no saved preferences; use their defaults (custom title bar on).
 		let defaults = local_store::AppPreferences::default();
 		let value = preferences.as_ref().unwrap_or(&defaults);
 		(
-			value.gpu_preference,
-			value.graphics_api,
-			value.transparency_blur,
+			cfg!(target_os = "linux") && value.transparency_blur,
 			value.hide_window_decorations || value.custom_title_bar,
 			value.window_geometry,
 			cfg!(target_os = "linux") && value.custom_title_bar,
 		)
 	};
-	#[cfg(feature = "demo")]
+	#[cfg(all(feature = "demo", target_os = "linux"))]
 	let transparency_available =
 		transparency_available || demo && std::env::args().any(|arg| arg == "--demo-transparency");
 	#[cfg(target_os = "windows")]
@@ -526,11 +517,7 @@ fn main() -> eframe::Result {
 		},
 		renderer: eframe::Renderer::Wgpu,
 		wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-			wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(gpu::setup(
-				gpu_preference,
-				graphics_api,
-				transparency_available,
-			)),
+			wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(gpu::setup()),
 			// Keep cursor-driven redraws synchronized even where AutoVsync selects FifoRelaxed.
 			surface: eframe::egui_wgpu::SurfaceConfig {
 				present_mode: eframe::wgpu::PresentMode::Fifo,
@@ -854,6 +841,7 @@ struct Desktop {
 	appearance: egui::ThemePreference,
 	appearance_changed: bool,
 	transparency_available: bool,
+	#[cfg(target_os = "linux")]
 	window_blur: Option<platform::window_effects::Blur>,
 	window_transparent: bool,
 	reading: reading_settings::ReadingSettings,
@@ -1686,11 +1674,7 @@ impl Desktop {
 			messaging.prepare_friends_sample();
 		}
 		messaging.tray_available = platform::tray::supported();
-		messaging.startup_graphics_api = messaging.graphics_api;
-		messaging.available_graphics_apis = gpu::available_apis();
-		messaging.graphics_api_env_override = eframe::wgpu::Backends::from_env().is_some();
-		// Name the adapter actually in use; a mismatch with the preference is the useful
-		// detail in a graphics bug report.
+		// Name the adapter actually in use for graphics bug reports.
 		if let Some(render_state) = cc.wgpu_render_state.as_ref() {
 			messaging.gpu_adapter = gpu::describe(&render_state.adapter.get_info());
 			gpu_video::install(render_state);
@@ -2251,6 +2235,7 @@ impl Desktop {
 			sticker_upload: sticker_upload::StickerUpload::default(),
 			clipboard: None,
 			download_close_pending: false,
+			#[cfg(target_os = "linux")]
 			window_blur: transparency_available
 				.then(|| platform::window_effects::Blur::new(window.clone())),
 			window,
@@ -4919,26 +4904,26 @@ impl Desktop {
 			self.window.set_transparent(transparent);
 			self.window_transparent = transparent;
 		}
+		#[cfg(target_os = "linux")]
 		if let Some(window_blur) = &mut self.window_blur {
-			#[cfg(target_os = "linux")]
-			{
-				let square = self.window.is_maximized() || self.window.fullscreen().is_some();
-				let shape = (self.messaging.uses_custom_title_bar() && !square).then(|| {
-					let size = self
-						.window
-						.inner_size()
-						.to_logical::<f64>(self.window.scale_factor());
-					[
-						size.width.round() as i32,
-						size.height.round() as i32,
-						round_corners::RADIUS as i32,
-					]
-				});
-				window_blur.set_rounded_shape(shape);
-			}
+			let square = self.window.is_maximized() || self.window.fullscreen().is_some();
+			let shape = (self.messaging.uses_custom_title_bar() && !square).then(|| {
+				let size = self
+					.window
+					.inner_size()
+					.to_logical::<f64>(self.window.scale_factor());
+				[
+					size.width.round() as i32,
+					size.height.round() as i32,
+					round_corners::RADIUS as i32,
+				]
+			});
+			window_blur.set_rounded_shape(shape);
 			// Only the user's own effect settings enable blur, not the custom title bar's alpha.
 			window_blur.set_enabled(effects_transparent() && effects.2 > 0);
 		}
+		#[cfg(not(target_os = "linux"))]
+		let _ = effects;
 	}
 	/// Frame period of the display the window is on; egui otherwise assumes 60 Hz.
 	fn frame_period(&self) -> Option<Duration> {

@@ -81,21 +81,11 @@ impl MessagingUi {
 		#[cfg(not(target_os = "linux"))]
 		let session_type = "";
 
-		// The adapter and the preference that chose it are what graphics reports hinge on.
+		// The adapter is what graphics reports hinge on.
 		let graphics = if self.gpu_adapter.is_empty() {
 			String::new()
 		} else {
-			format!(
-				"\n- **Graphics:** {} ({} preference; requested API: {}{})",
-				self.gpu_adapter,
-				self.gpu_preference.label(),
-				self.startup_graphics_api.label(),
-				if self.graphics_api_env_override {
-					"; WGPU_BACKEND override"
-				} else {
-					""
-				}
-			)
+			format!("\n- **Graphics:** {}", self.gpu_adapter)
 		};
 
 		format!(

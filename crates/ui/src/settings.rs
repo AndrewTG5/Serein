@@ -151,30 +151,6 @@ impl Page {
 	}
 }
 
-fn gpu_label(language: Language, preference: model::GpuPreference) -> String {
-	language.text(match preference {
-		model::GpuPreference::Automatic => "gpu-automatic",
-		model::GpuPreference::HighPerformance => "gpu-high-performance",
-		model::GpuPreference::PowerSaving => "gpu-power-saving",
-	})
-}
-
-fn graphics_api_label(language: Language, api: model::GraphicsApi) -> String {
-	if api == model::GraphicsApi::Automatic {
-		language.text("gpu-automatic")
-	} else {
-		api.label().to_owned()
-	}
-}
-
-fn gpu_description(language: Language, preference: model::GpuPreference) -> String {
-	language.text(match preference {
-		model::GpuPreference::Automatic => "gpu-automatic-description",
-		model::GpuPreference::HighPerformance => "gpu-high-performance-description",
-		model::GpuPreference::PowerSaving => "gpu-power-saving-description",
-	})
-}
-
 impl MessagingUi {
 	/// Opens settings on the last viewed page.
 	pub fn open_settings(&mut self) {
@@ -871,64 +847,6 @@ impl MessagingUi {
 		design::group(ui, &title, |ui| self.startup_switches(ui));
 		let title = language.text("general-window");
 		design::group(ui, &title, |ui| self.window_switches(ui));
-		let title = language.text("general-graphics");
-		design::group(ui, &title, |ui| {
-			let restart = language.text("general-gpu-restart");
-			let detail = if self.gpu_adapter.is_empty() {
-				restart
-			} else {
-				format!(
-					"{} {}. {}",
-					language.text("general-gpu-current-prefix"),
-					self.gpu_adapter,
-					restart
-				)
-			};
-			let label = language.text("general-render-with");
-			design::row(ui, &label, Some(&detail), |ui| {
-				crate::design::Select::from_id_salt("gpu-preference")
-					.selected_text(gpu_label(language, self.gpu_preference))
-					.width(ui.available_width().min(220.0))
-					.show_ui(ui, |ui| {
-						for preference in model::GpuPreference::ALL {
-							ui.selectable_value(
-								&mut self.gpu_preference,
-								preference,
-								gpu_label(language, preference),
-							)
-							.on_hover_text(gpu_description(language, preference));
-						}
-					});
-			});
-			design::card_divider(ui);
-			let label = language.text("general-graphics-api");
-			let description = language.text(if self.graphics_api_env_override {
-				"general-graphics-api-env-override"
-			} else {
-				"general-graphics-api-description"
-			});
-			design::row(ui, &label, Some(&description), |ui| {
-				ui.add_enabled_ui(!self.graphics_api_env_override, |ui| {
-					crate::design::Select::from_id_salt("graphics-api")
-						.selected_text(graphics_api_label(language, self.graphics_api))
-						.width(ui.available_width().min(220.0))
-						.show_ui(ui, |ui| {
-							for api in std::iter::once(model::GraphicsApi::Automatic).chain(
-								self.available_graphics_apis
-									.iter()
-									.copied()
-									.filter(|api| *api != model::GraphicsApi::Automatic),
-							) {
-								ui.selectable_value(
-									&mut self.graphics_api,
-									api,
-									graphics_api_label(language, api),
-								);
-							}
-						});
-				});
-			});
-		});
 		// The setup walkthrough runs inside the signed-in app.
 		if !signed_out {
 			design::card(ui, |ui| {
@@ -967,6 +885,7 @@ impl MessagingUi {
 				self.primary_color_row(ui);
 			},
 		);
+		#[cfg(target_os = "linux")]
 		design::group(
 			ui,
 			&crate::i18n::translate("settings-appearance-settings-window-effects"),

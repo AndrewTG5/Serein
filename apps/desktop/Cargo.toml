@@ -18,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 discord-voice.workspace = true
 eframe.workspace = true
+wgpu.workspace = true
 ui.workspace = true
 model.workspace = true
 client-core.workspace = true

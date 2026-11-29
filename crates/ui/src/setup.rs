@@ -3,15 +3,43 @@
 use crate::{MessagingUi, design, dialog, i18n::translate, icons};
 use egui::{Color32, FontId, Stroke};
 
-/// Title and body keys per step; the order is the flow.
-const STEPS: [(&str, &str); 7] = [
-	("setup-appearance-title", "setup-appearance-body"),
-	("setup-window-title", "setup-window-body"),
-	("setup-desktop-title", "setup-desktop-body"),
-	("setup-profiles-title", "setup-profiles-body"),
-	("setup-chat-title", "setup-chat-body"),
-	("setup-notifications-title", "setup-notifications-body"),
-	("setup-voice-title", "setup-voice-body"),
+#[derive(Clone, Copy)]
+enum Step {
+	Appearance,
+	#[cfg(target_os = "linux")]
+	Window,
+	Desktop,
+	Profiles,
+	Chat,
+	Notifications,
+	Voice,
+}
+
+impl Step {
+	const fn title_and_body(self) -> (&'static str, &'static str) {
+		match self {
+			Self::Appearance => ("setup-appearance-title", "setup-appearance-body"),
+			#[cfg(target_os = "linux")]
+			Self::Window => ("setup-window-title", "setup-window-body"),
+			Self::Desktop => ("setup-desktop-title", "setup-desktop-body"),
+			Self::Profiles => ("setup-profiles-title", "setup-profiles-body"),
+			Self::Chat => ("setup-chat-title", "setup-chat-body"),
+			Self::Notifications => ("setup-notifications-title", "setup-notifications-body"),
+			Self::Voice => ("setup-voice-title", "setup-voice-body"),
+		}
+	}
+}
+
+/// Flow order; Windows omits Window transparency/blur because Vulkan on Windows is opaque.
+const STEPS: &[Step] = &[
+	Step::Appearance,
+	#[cfg(target_os = "linux")]
+	Step::Window,
+	Step::Desktop,
+	Step::Profiles,
+	Step::Chat,
+	Step::Notifications,
+	Step::Voice,
 ];
 const WIDTH: f32 = 600.0;
 const HEIGHT: f32 = 640.0;
@@ -42,7 +70,7 @@ impl MessagingUi {
 				ui.set_height(height);
 				ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
 				let p = design::palette(ui);
-				let (title, body) = STEPS[step];
+				let (title, body) = STEPS[step].title_and_body();
 				let room = height - FOOTER;
 				ui.allocate_ui_with_layout(
 					egui::vec2(width, room),
@@ -81,14 +109,15 @@ impl MessagingUi {
 										egui::Layout::top_down(egui::Align::Min),
 										|ui| {
 											ui.spacing_mut().item_spacing.y = 8.0;
-											match step {
-												0 => self.setup_appearance(ui),
-												1 => self.setup_window(ui),
-												2 => self.setup_desktop(ui),
-												3 => self.setup_profiles(ui),
-												4 => self.setup_chat(ui),
-												5 => self.setup_notifications(ui),
-												_ => self.setup_voice(ui),
+											match STEPS[step] {
+												Step::Appearance => self.setup_appearance(ui),
+												#[cfg(target_os = "linux")]
+												Step::Window => self.setup_window(ui),
+												Step::Desktop => self.setup_desktop(ui),
+												Step::Profiles => self.setup_profiles(ui),
+												Step::Chat => self.setup_chat(ui),
+												Step::Notifications => self.setup_notifications(ui),
+												Step::Voice => self.setup_voice(ui),
 											}
 										},
 									);
@@ -156,6 +185,7 @@ impl MessagingUi {
 		design::card(ui, |ui| self.primary_color_row(ui));
 	}
 
+	#[cfg(target_os = "linux")]
 	fn setup_window(&mut self, ui: &mut egui::Ui) {
 		design::card(ui, |ui| {
 			design::switch(
