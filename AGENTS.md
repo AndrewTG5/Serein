@@ -205,6 +205,11 @@ When merging upstream, maintain these intentional fork decisions:
   `.alejandra.toml`, `packaging/linux/install-build-deps.sh`, deb/rpm support in `packaging/linux/package.py`,
   and `packaging/windows/{boringssl-arm64-msvc.cmake,installer.nsi,setup.ps1,test_installer.py,serein-portable.cmd}`
   are removed. Only Arch/Linux (`arch`/`dir`) and Windows portable (`dist/windows/`) packaging exist.
-- **Merge-conflict hygiene (do NOT modify):** Leave `vendor/` (`vendor/egui/`, `vendor/wry/`, etc.),
-  unused keys in `crates/ui/locales/*/main.ftl`, and `assets/licenses/dependencies/` untouched so
-  upstream dependency and i18n bumps merge without gratuitous conflicts.
+- **Unpatched crates.io resolution for `gpu-allocator`, `davey`, and `wry`:** `vendor/gpu-allocator`,
+  `vendor/davey`, and `vendor/wry` are removed on this fork in favor of crates.io (Vulkan-only so
+  `gpu-allocator` D3D12 bindings are unused, and `davey`/`wry` manifest-only patches are unnecessary
+  for native builds).
+- **Merge-conflict hygiene (do NOT modify):** Leave the remaining `vendor/` crates (`vendor/egui/`,
+  `vendor/hpke-rs/`, `vendor/smithay-clipboard/`), unused keys in `crates/ui/locales/*/main.ftl`, and
+  `assets/licenses/dependencies/` untouched so upstream dependency and i18n bumps merge without
+  gratuitous conflicts.
