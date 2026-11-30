@@ -162,8 +162,8 @@ When merging upstream, maintain these intentional fork decisions:
   to the user as a question on which one to keep rather than silently choosing one.
 - **Windows = Windows 11 x64 (`x86_64-pc-windows-gnu`) portable package:**
   - Cross-compiled via `mingw-w64` (`x86_64-w64-mingw32-gcc` / `g++` / `ar` / `windres`) with static
-    MinGW C++/GCC/winpthread runtime linking (`-static-libgcc`, `-static-libstdc++`, `-Wl,-Bstatic -lwinpthread`,
-    plus `BORING_BSSL_RUST_CPPLIB` / `CXXSTDLIB` = `"static=stdc++"` for C++ crates)
+    MinGW C++/GCC/winpthread runtime linking (`-static-libgcc`, `-static-libstdc++`, `-Wl,-Bstatic -lstdc++ -lwinpthread`,
+    `BORING_BSSL_RUST_CPPLIB="static:-bundle=stdc++"`, and `CXXSTDLIB=""` for C++ crates)
     configured in `.cargo/config.toml`, `packaging/windows/x86_64-mingw32.cmake` (which also disables
     BoringSSL NASM assembly via `OPENSSL_NO_ASM` for `btls-sys`), and `apps/desktop/build.rs` (drops `find-msvc-tools`).
   - **Keep Windows WebView2 (`wry` / `webview2-com-sys`)** for hosted login and hCaptcha; under GNU it

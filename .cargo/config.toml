@@ -15,6 +15,7 @@ rustflags = [
 	"-C", "link-arg=-static-libgcc",
 	"-C", "link-arg=-static-libstdc++",
 	"-C", "link-arg=-Wl,-Bstatic",
+	"-C", "link-arg=-lstdc++",
 	"-C", "link-arg=-lwinpthread",
 	"-C", "link-arg=-Wl,-Bdynamic",
 ]
@@ -30,9 +31,9 @@ LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLI
 CC_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-gcc"
 CXX_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-g++"
 AR_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-ar"
-BORING_BSSL_RUST_CPPLIB_x86_64_pc_windows_gnu = "static=stdc++"
+BORING_BSSL_RUST_CPPLIB_x86_64_pc_windows_gnu = "static:-bundle=stdc++"
 CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_gnu = { value = "packaging/windows/x86_64-mingw32.cmake", relative = true }
-CXXSTDLIB_x86_64_pc_windows_gnu = "static=stdc++"
+CXXSTDLIB_x86_64_pc_windows_gnu = ""
 WINDRES = "x86_64-w64-mingw32-windres"
 LIBCLANG_PATH = "/usr/lib"
 BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu = "--target=x86_64-pc-windows-gnu --sysroot=/usr/x86_64-w64-mingw32"
