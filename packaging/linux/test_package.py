@@ -48,12 +48,18 @@ class NativePackageTest(unittest.TestCase):
                 artifact, = staged.glob("*.pkg.tar.*")
                 metadata = packaging.output("bsdtar", "-xOf", str(artifact), ".PKGINFO")
                 self.assertIn("depend = gst-plugins-good", metadata.splitlines())
+                self.assertIn("depend = gst-plugins-bad-libs", metadata.splitlines())
                 # /bin/true links libc; the builder's installed glibc version is not an ABI floor.
                 self.assertIn("depend = glibc", metadata.splitlines())
                 self.assertNotIn("depend = glibc>=", metadata)
+                self.assertIn("optdepend = kwallet:", metadata)
+                self.assertIn("optdepend = gst-plugin-va:", metadata)
+                self.assertNotIn("gnome-keyring", metadata)
+                self.assertNotIn("optdepend = gst-plugins-bad:", metadata)
                 version = next(line.removeprefix("pkgver = ") for line in metadata.splitlines()
                                if line.startswith("pkgver = "))
-                self.assertEqual(packaging.output("vercmp", version, "0.1.0-1"), "-1")
+                self.assertEqual(packaging.output("vercmp", version, "1:0.1.0-1"), "-1")
+                self.assertEqual(packaging.output("vercmp", version, "1.0.0-1"), "1")
             if ARTIFACTS and FORMAT != "dir":
                 ARTIFACTS.mkdir(parents=True, exist_ok=True)
                 for artifact in staged.glob("*.pkg.tar.*"):

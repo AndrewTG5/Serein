@@ -9,15 +9,17 @@ model.workspace = true
 client-core.workspace = true
 discord-protocol.workspace = true
 wreq.workspace = true
-wreq-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio.workspace = true
 zeroize.workspace = true
 futures-util.workspace = true
 url.workspace = true
 # Already built for wreq; request bodies are handed over as zeroizing owners.
 bytes = "1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

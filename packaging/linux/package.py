@@ -122,14 +122,40 @@ def native_package(root, application_version, format):
         print(f"Unsigned native {distro} package: {destination} ({destination.stat().st_size} bytes)")
 
 
+def direct_library_paths(binary, libraries):
+    resolved = {}
+    for line in libraries.splitlines():
+        match = re.match(r"^\s*(\S+)\s+=>\s+(/\S+)", line)
+        if match:
+            resolved[match.group(1)] = match.group(2)
+            resolved[Path(match.group(1)).name] = match.group(2)
+            continue
+        match = re.match(r"^\s*(/\S+)", line)
+        if match:
+            resolved[Path(match.group(1)).name] = match.group(1)
+    needed = re.findall(
+        r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]",
+        output("readelf", "-d", str(binary)),
+    )
+    paths = []
+    for soname in needed:
+        path = resolved.get(soname)
+        if path is None:
+            raise ValueError(f"Unresolved direct shared library: {soname}")
+        paths.append(path)
+    return paths
+
+
 def arch_package(temporary, stage, application_version, libraries):
     # pacman's letter suffix sorts below the final version; '_' sorts above it.
     version = application_version.replace("-", "pre.", 1).replace("-", ".")
     depends = {"vulkan-icd-loader", "libxkbcommon",
                "wayland", "dbus", "xdg-desktop-portal",
-               "gst-plugins-good", "gst-plugins-base", "gst-plugin-pipewire"}
+               "gst-plugins-good", "gst-plugins-base", "gst-plugins-bad-libs",
+               "gst-plugin-pipewire"}
+    # Only direct DT_NEEDED libraries; pacman resolves transitive shared libraries itself.
     # The owning package is required; its installed build revision is not an ABI floor.
-    for path in re.findall(r"(?:=>\s+|^\s*)(/\S+)", libraries, re.MULTILINE):
+    for path in direct_library_paths(stage / "usr/bin/serein", libraries):
         owner = output("pacman", "-Qqo", path)
         if owner in {"zlib", "zlib-ng-compat"} or Path(path).name.startswith("libz.so"):
             depends.add("libz.so")
@@ -138,13 +164,13 @@ def arch_package(temporary, stage, application_version, libraries):
     if any(not re.fullmatch(r"[A-Za-z0-9@._+:>=-]+", item) for item in depends):
         raise ValueError("Invalid native Arch dependency metadata")
     (temporary / "PKGBUILD").write_text(
-        f"pkgname=serein\npkgver='{version}'\npkgrel=1\n"
+        f"pkgname=serein\npkgver='{version}'\npkgrel=1\nepoch=1\n"
         "pkgdesc='Unofficial native Discord client'\n"
         f"arch=('{platform.machine()}')\nurl='https://github.com/AndrewTG5/Serein'\n"
         "license=('MIT' 'Apache-2.0')\noptions=('!strip' '!debug' '!lto')\n"
         + "depends=(" + " ".join(f"'{item}'" for item in sorted(depends)) + ")\n"
-        "optdepends=('gnome-keyring: OS keyring for saved logins (any Secret Service provider works)' "
-        "'gst-plugins-bad: hardware screen encoding' 'gst-libav: inline video')\n"
+        "optdepends=('kwallet: OS keyring for saved logins (or any org.freedesktop.secrets provider)' "
+        "'gst-plugin-va: hardware screen encoding and video decoding' 'gst-libav: inline video')\n"
         "package() { cp -a \"$startdir/payload/.\" \"$pkgdir/\"; }\n", encoding="utf-8")
     checked("makepkg", "--nodeps", "--noconfirm", cwd=temporary)
     artifact, = temporary.glob("serein-*.pkg.tar.*")
@@ -155,7 +181,7 @@ def arch_package(temporary, stage, application_version, libraries):
     extracted.mkdir()
     with tarfile.open(archive) as contents:
         metadata = contents.extractfile(".PKGINFO").read().decode()
-        for item in [f"pkgname = serein", f"pkgver = {version}-1", f"arch = {platform.machine()}",
+        for item in [f"pkgname = serein", f"pkgver = 1:{version}-1", f"arch = {platform.machine()}",
                      *(f"depend = {dependency}" for dependency in depends)]:
             if item not in metadata.splitlines():
                 raise ValueError(f"Missing Arch metadata: {item}")
