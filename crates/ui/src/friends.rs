@@ -447,7 +447,8 @@ impl MessagingUi {
 							})
 							.filter(|count| *count > 0);
 						if header_tab(ui, &title, count, self.friends.tab == tab, tab == Tab::Add)
-							.clicked() && self.friends.tab != tab
+							.clicked()
+							&& self.friends.tab != tab
 						{
 							self.friends.tab = tab;
 							self.friends.query.clear();
@@ -612,10 +613,8 @@ impl MessagingUi {
 									.then(|| {
 										state.channels.iter().find(|c| {
 											c.guild.is_none()
-												&& c.kind == 1 && c
-												.recipients
-												.iter()
-												.any(|u| u.id == user.id)
+												&& c.kind == 1
+												&& c.recipients.iter().any(|u| u.id == user.id)
 										})
 									})
 									.flatten();
@@ -1184,6 +1183,7 @@ mod tests {
 							name: "Synthetic game".into(),
 							details: None,
 							state: None,
+							large_text: None,
 							image: None,
 							small_image: None,
 							ends_at: None,

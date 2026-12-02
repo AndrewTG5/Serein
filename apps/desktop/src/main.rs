@@ -44,6 +44,7 @@ mod server_settings_demo;
 mod sign_in;
 #[cfg(feature = "demo")]
 mod slash_demo;
+mod spelling;
 mod startup;
 mod sticker_upload;
 mod toggle_setting;
@@ -496,7 +497,8 @@ fn main() -> eframe::Result {
 	#[cfg(target_os = "windows")]
 	let icon = include_bytes!("../../../packaging/windows/serein.png").as_slice();
 	#[cfg(target_os = "linux")]
-	let icon = include_bytes!("../../../packaging/linux/hicolor/256x256/apps/serein.png").as_slice();
+	let icon =
+		include_bytes!("../../../packaging/linux/hicolor/256x256/apps/serein.png").as_slice();
 	let options = eframe::NativeOptions {
 		viewport: {
 			let builder = egui::ViewportBuilder::default()
@@ -885,6 +887,7 @@ struct Desktop {
 	font_picker: Option<std::sync::mpsc::Receiver<font_import::Selected>>,
 	font_families: Option<std::sync::mpsc::Receiver<Vec<String>>>,
 	game_mentions: game_mentions::Loader,
+	spelling: spelling::Spelling,
 	tray_setting: toggle_setting::Settings,
 	startup: startup::Startup,
 	tray: Option<platform::tray::Tray>,
@@ -903,6 +906,10 @@ struct Desktop {
 	/// `--demo-reply`: keeps two synthetic typists active on the selected fixture channel.
 	#[cfg(feature = "demo")]
 	demo_typing: bool,
+	/// `--demo-voice-ptt`: holds push-to-talk in the voice fixture so the local speaking
+	/// ring renders offline; no real key, transport or audio device.
+	#[cfg(feature = "demo")]
+	demo_ptt_held: bool,
 	/// `--demo-loading`: fetches stay unanswered; see `demo_fetch` and `hold_demo_loading`.
 	#[cfg(feature = "demo")]
 	demo_loading: bool,
@@ -1321,6 +1328,7 @@ fn demo_members(
 				name: "Stardew Valley".into(),
 				details: Some("Tending the synthetic farm".into()),
 				state: Some("Spring - Day 12".into()),
+				large_text: None,
 				image: Some(model::ActivityImage::Asset {
 					application: model::Id(9001),
 					asset: model::Id(9002),
@@ -1405,6 +1413,8 @@ fn align_undecorated_surface(window: &winit::window::Window) {
 }
 
 impl Desktop {
+	/// Installs fonts, emoji, icons, and the design theme, then starts the runtime and background stores.
+	/// In demo mode it loads fixture state instead; fails if emoji assets or the runtime cannot load.
 	#[allow(clippy::too_many_arguments)]
 	fn new(
 		cc: &eframe::CreationContext<'_>,
@@ -1457,6 +1467,8 @@ impl Desktop {
 		}
 		let mut state = State::default();
 		#[cfg(feature = "demo")]
+		let demo_voice_ptt = std::env::args().any(|arg| arg == "--demo-voice-ptt");
+		#[cfg(feature = "demo")]
 		if demo {
 			state = {
 				if std::env::args().any(|arg| arg == "--demo-slash-commands") {
@@ -1478,6 +1490,8 @@ impl Desktop {
 					)
 				}) {
 					test_support::video_demo_state()
+				} else if std::env::args().any(|arg| arg == "--demo-audio-embed") {
+					test_support::audio_embed_demo_state()
 				} else if std::env::args().any(|arg| arg == "--demo-friends") {
 					test_support::friends_demo_state()
 				} else if std::env::args().any(|arg| arg == "--demo-system-messages") {
@@ -1488,12 +1502,13 @@ impl Desktop {
 					test_support::message_links_demo_state()
 				} else if std::env::args().any(|arg| arg == "--demo-notifications") {
 					test_support::notification_demo_state()
-				} else if std::env::args().any(|arg| {
-					matches!(
-						arg.as_str(),
-						"--demo-voice" | "--demo-voice-failed" | "--demo-voice-video"
-					)
-				}) {
+				} else if demo_voice_ptt
+					|| std::env::args().any(|arg| {
+						matches!(
+							arg.as_str(),
+							"--demo-voice" | "--demo-voice-failed" | "--demo-voice-video"
+						)
+					}) {
 					test_support::voice_demo_state()
 				} else if std::env::args().any(|arg| arg == "--demo-existing-call") {
 					test_support::existing_call_demo_state()
@@ -1510,6 +1525,16 @@ impl Desktop {
 					test_support::empty_channel_demo_state(
 						std::env::args().any(|arg| arg == "--demo-empty-channel-long"),
 					)
+				} else if std::env::args().any(|arg| arg == "--demo-message-markdown") {
+					test_support::message_markdown_demo_state()
+				} else if std::env::args().any(|arg| arg == "--demo-embed-spacing") {
+					test_support::embed_spacing_demo_state()
+				} else if std::env::args().any(|arg| arg == "--demo-forum-overview") {
+					test_support::forum_overview_demo_state()
+				} else if std::env::args().any(|arg| arg == "--demo-edited-messages") {
+					test_support::edited_messages_demo_state()
+				} else if std::env::args().any(|arg| arg == "--demo-thread-card") {
+					test_support::thread_card_demo_state()
 				} else if std::env::args().any(|arg| arg == "--demo-chat") {
 					test_support::chat_demo_state()
 				} else {
@@ -1707,6 +1732,11 @@ impl Desktop {
 		if demo {
 			// Fixtures never show first-run setup unless a capture asks for it.
 			messaging.setup_pending = false;
+			// After app_settings.apply, which restores the saved push-to-talk preference:
+			// the voice-ptt fixture holds push-to-talk so the local ring renders offline.
+			if demo_voice_ptt {
+				messaging.voice_push_to_talk = true;
+			}
 			messaging.reading_preferences.compact_messages =
 				std::env::args().any(|arg| arg == "--demo-compact");
 			if let Some(step) = std::env::args().find_map(|arg| {
@@ -1785,9 +1815,12 @@ impl Desktop {
 			let texture =
 				cc.egui_ctx
 					.load_texture("synthetic-stream", image, egui::TextureOptions::LINEAR);
-			messaging.voice_stream_view = Some(egui::load::SizedTexture::from_handle(&texture));
+			messaging.voice_streams[0] = ui::WatchedStream {
+				streamer: Some(peer),
+				texture: Some(egui::load::SizedTexture::from_handle(&texture)),
+				status: "Watching the stream",
+			};
 			demo_textures.push(texture);
-			messaging.voice_stream_status = "Watching the stream";
 			// `--demo-focus` additionally opens the enlarged stage layout.
 			if std::env::args().any(|arg| arg == "--demo-focus") {
 				messaging.voice_focus = Some(ui::StageFocus::Stream(peer));
@@ -1914,6 +1947,8 @@ impl Desktop {
 		}
 		#[cfg(feature = "demo")]
 		let demo_typing = demo && std::env::args().any(|arg| arg == "--demo-reply");
+		#[cfg(feature = "demo")]
+		let demo_ptt_held = demo && demo_voice_ptt;
 		#[cfg(feature = "demo")]
 		if demo_typing {
 			// Reply bar plus an active typing row on the fixture conversation, for screenshots.
@@ -2051,6 +2086,24 @@ impl Desktop {
 			messaging.preview_sending(&cc.egui_ctx, &mut state);
 			state.status = "Offline fixture · synthetic pending message; no upload or send";
 		}
+		#[cfg(feature = "demo")]
+		if demo
+			&& std::env::args().any(|arg| arg == "--demo-blocked")
+			&& let Some(channel) = state.selected
+		{
+			state.pending.push(client_core::Pending {
+				sticker: None,
+				channel,
+				content: "Synthetic message the server filter refused".into(),
+				attachments: Vec::new(),
+				nonce: "demo-blocked".into(),
+				delivery: Delivery::Rejected,
+				confirmed: None,
+				reply: None,
+				reason: Some(client_core::AUTOMOD_BLOCKED),
+			});
+			state.status = "Offline fixture · synthetic message blocked by AutoMod; nothing sent";
+		}
 		// `--demo-gifs`, `--demo-gifs=favorites`, `--demo-gifs=favorites:<query>`,
 		// `--demo-gifs=trending` or `--demo-gifs=<query>`.
 		#[cfg(feature = "demo")]
@@ -2183,6 +2236,18 @@ impl Desktop {
 			// The new editor fixture includes a known server default: mentions only.
 			state.guilds[0].default_message_notifications = Some(1);
 			messaging.preview_server_notifications(&mut state, guild);
+		}
+		#[cfg(feature = "demo")]
+		if demo
+			&& std::env::args().any(|arg| arg == "--demo-server-privacy")
+			&& let Some(guild) = state.guilds.first().map(|g| g.id)
+		{
+			// DMs off shows the dependent message request switch dimmed.
+			state.request_messaging_permissions();
+			state.update_messaging_permissions(
+				model::messaging_permissions::Change::AllowGuildDms(guild, false),
+			);
+			messaging.preview_server_privacy(&mut state, guild);
 		}
 		#[cfg(feature = "demo")]
 		if demo_loading {
@@ -2335,6 +2400,11 @@ impl Desktop {
 			font_picker: None,
 			font_families: None,
 			game_mentions: Default::default(),
+			spelling: if demo {
+				spelling::Spelling::default()
+			} else {
+				spelling::Spelling::start(&cc.egui_ctx)
+			},
 			tray_setting,
 			startup,
 			tray: None,
@@ -2347,6 +2417,8 @@ impl Desktop {
 			tray_error: None,
 			#[cfg(feature = "demo")]
 			demo_typing,
+			#[cfg(feature = "demo")]
+			demo_ptt_held,
 			#[cfg(feature = "demo")]
 			demo_loading,
 			#[cfg(feature = "demo")]
@@ -2603,7 +2675,8 @@ impl Desktop {
 				)
 			};
 			#[cfg(not(target_os = "linux"))]
-			let tray = platform::tray::Tray::new(self.window.clone(), move || wake.request_repaint());
+			let tray =
+				platform::tray::Tray::new(self.window.clone(), move || wake.request_repaint());
 			match tray {
 				Ok(tray) => self.tray = Some(tray),
 				Err(error) => self.tray_error = Some(error),
@@ -3275,6 +3348,7 @@ impl Desktop {
 						Action::Leave(_) | Action::AddRecipient { .. } => None,
 						Action::Edit { name, icon, .. } => Some(model::ChannelPatch {
 							user_limit: Patch::Absent,
+							bitrate: Patch::Absent,
 							slowmode: Patch::Absent,
 							id: channel,
 							name: name.map_or(Patch::Absent, Patch::Value),
@@ -3459,6 +3533,7 @@ impl Desktop {
 						request,
 						result: Ok(model::Channel {
 							user_limit: None,
+							bitrate: None,
 							slowmode: 0,
 							id: model::Id(self.synthetic_id),
 							guild: Some(guild),
@@ -3513,6 +3588,7 @@ impl Desktop {
 						.into_iter()
 						.map(|id| model::Channel {
 							user_limit: None,
+							bitrate: None,
 							slowmode: 0,
 							id: model::Id(id),
 							guild: Some(guild),
@@ -4044,6 +4120,12 @@ impl Desktop {
 		}
 		self.messaging.clear_avatars();
 	}
+	fn reclaim_artwork_memory(&mut self) {
+		// Return freed heap pages promptly after large idle artwork or animation evictions.
+		if self.messaging.take_freed_memory_bytes() >= 4 * 1024 * 1024 {
+			platform::memory::release_freed_memory();
+		}
+	}
 	fn poll_avatars(&mut self, ctx: &egui::Context) {
 		if let Some(cleanup) = &self.avatar_cleanup {
 			match cleanup.try_recv() {
@@ -4130,11 +4212,21 @@ impl Desktop {
 					self.cache_status = error;
 				}
 				let stage = result.stage;
+				if stage == avatars::DecodeStage::Cancelled {
+					if !worker.has_inflight(&result.key) {
+						self.messaging.cancel_avatar_request(&result.key);
+					}
+					continue;
+				}
 				self.messaging
 					.accept_avatar(ctx, result.key.clone(), result.image);
 				if stage == avatars::DecodeStage::Settled {
-					self.messaging
-						.accept_gif_animation(result.key, result.frames);
+					if result.animated {
+						self.messaging
+							.accept_gif_animation(result.key, result.frames);
+					} else {
+						self.messaging.defer_avatar_animation(result.key);
+					}
 				}
 			}
 		}
@@ -4636,18 +4728,19 @@ impl Desktop {
 			if event.generation == self.state.generation
 				&& (invalidate
 					|| event.event.changes_access()
-					|| guild_ack || matches!(
-					&event.event,
-					Event::NotificationPreferences(_)
-						| Event::ChannelAction(_)
-						| Event::UserAction(_)
-						| Event::Disconnected
-						| Event::ReadState(client_core::read_state::Event::Ack { .. })
-						| Event::ReadState(client_core::read_state::Event::Result {
-							result: Ok(()),
-							..
-						})
-				)) {
+					|| guild_ack
+					|| matches!(
+						&event.event,
+						Event::NotificationPreferences(_)
+							| Event::ChannelAction(_)
+							| Event::UserAction(_)
+							| Event::Disconnected
+							| Event::ReadState(client_core::read_state::Event::Ack { .. })
+							| Event::ReadState(client_core::read_state::Event::Result {
+								result: Ok(()),
+								..
+							})
+					)) {
 				self.notifications.dismiss();
 			}
 			log_session_event(&event.event);
@@ -5036,17 +5129,29 @@ fn media_stop(active: bool, hidden_or_closing: bool, minimized: bool) -> MediaSt
 	}
 }
 
-/// Whether the audio player's message still renders its attachment card the way
-/// the timeline would: a retained deleted message keeps its card and playback,
-/// while a removed row or an edited-away attachment does not.
+/// Whether the audio player's message still renders the card the timeline would: a retained
+/// deleted message keeps its card and playback, while a removed row, an edited-away
+/// attachment or an edited-away SoundCloud link does not.
 fn audio_attachment_rendered(
 	state: &State,
 	channel: model::Id,
 	id: model::Id,
 	attachment: &model::Attachment,
+	origin: ui::AudioOrigin,
 ) -> bool {
 	state.timeline.get_display(id).is_some_and(|message| {
-		message.channel == channel && message.attachments.iter().any(|a| a == attachment)
+		message.channel == channel
+			&& match origin {
+				ui::AudioOrigin::Attachment => message.attachments.contains(attachment),
+				// The card is derived again from the message, so an edited or suppressed
+				// embed ends playback like a removed attachment.
+				ui::AudioOrigin::Embed => {
+					!message.embeds_suppressed
+						&& message.embeds.iter().any(|embed| {
+							ui::audio_link(embed).is_some_and(|clip| clip == *attachment)
+						})
+				}
+			}
 	})
 }
 
@@ -5257,6 +5362,9 @@ impl eframe::App for Desktop {
 		);
 		self.messaging.sync_reading_zoom(ctx);
 		self.poll(ctx);
+		if !self.fixture_only {
+			self.spelling.sync(&mut self.messaging);
+		}
 		#[cfg(feature = "demo")]
 		if self.demo_loading {
 			self.hold_demo_loading();
@@ -5352,7 +5460,9 @@ impl eframe::App for Desktop {
 			}
 		}
 		#[cfg(target_os = "linux")]
-		let quitting = tray_events.contains(&platform::tray::Event::Quit);
+		let quitting = tray_events
+			.iter()
+			.any(|event| matches!(event, platform::tray::Event::Quit));
 		for event in tray_events {
 			match event {
 				platform::tray::Event::Quit => {
@@ -5407,6 +5517,17 @@ impl eframe::App for Desktop {
 			window_visible.is_some(),
 			window_visible,
 		);
+		if self.tray_window.hidden
+			|| window_visible == Some(false)
+			|| ctx.input(|input| input.viewport().visible() == Some(false))
+		{
+			// UI normally releases these after paint, which will not run until the window returns.
+			let now = std::time::Instant::now();
+			if let Some(at) = self.messaging.release_hidden_artwork(now) {
+				ctx.request_repaint_after(at.saturating_duration_since(now));
+			}
+			self.reclaim_artwork_memory();
+		}
 		// The hide command lands after this frame, so the flag leads reported visibility.
 		// Occlusion can occur during macOS fullscreen transitions; it is not a request
 		// to stop playback (which would also restore the window out of fullscreen).
@@ -5440,6 +5561,7 @@ impl eframe::App for Desktop {
 		// pass to notice it. A retained deleted message keeps its card and playback.
 		// Audio started from a search or pin card was never in the timeline, so its
 		// absence there says nothing; the ui pass's visibility check covers it.
+		let audio_origin = self.messaging.audio().origin;
 		if self.audio_in_timeline
 			&& self
 				.messaging
@@ -5447,7 +5569,7 @@ impl eframe::App for Desktop {
 				.active
 				.as_ref()
 				.is_some_and(|(channel, id, attachment)| {
-					!audio_attachment_rendered(&self.state, *channel, *id, attachment)
+					!audio_attachment_rendered(&self.state, *channel, *id, attachment, audio_origin)
 				}) {
 			self.audio.stop();
 			self.messaging.audio().stop();
@@ -5496,13 +5618,18 @@ impl eframe::App for Desktop {
 						.notify_channel(channel, title, body, image_path)
 						&& let Some(worker) = &self.avatars
 					{
-						worker.request(avatar_key);
+						worker.request_with_animation(avatar_key, false);
 					}
 				}
 			}
 		}
 		let talking = self.messaging.voice_push_to_talk && self.state.voice.active.is_some();
-		let held = talking && self.messaging.push_to_talk_down(ctx);
+		// The voice fixture holds push-to-talk synthetically; real keybinds are unchanged.
+		#[cfg(feature = "demo")]
+		let demo_held = self.demo_ptt_held;
+		#[cfg(not(feature = "demo"))]
+		let demo_held = false;
+		let held = talking && (self.messaging.push_to_talk_down(ctx) || demo_held);
 		let now = std::time::Instant::now();
 		let chords: Vec<_> = self
 			.messaging
@@ -5625,7 +5752,8 @@ impl eframe::App for Desktop {
 								.get(&paste.channel)
 								.map_or("", String::as_str);
 							model::message_options::content(draft).0.chars().count()
-								+ text.chars().count() > self.state.content_limit()
+								+ text.chars().count()
+								> self.state.content_limit()
 						} =>
 					{
 						// Text that cannot fit one message is attached as `message.txt`, like Discord.
@@ -6003,6 +6131,7 @@ impl eframe::App for Desktop {
 						self.audio.volume(player.volume);
 						if let Err(error) = self.audio.start(
 							attachment,
+							player.origin,
 							self.runtime.handle(),
 							&ctx,
 							self.fixture_only || self.state.demo,
@@ -6018,13 +6147,20 @@ impl eframe::App for Desktop {
 					ui::AudioCommand::Stop => self.audio.stop(),
 				}
 			}
+			let audio_origin = self.messaging.audio().origin;
 			self.audio_in_timeline =
 				self.messaging
 					.audio()
 					.active
 					.as_ref()
 					.is_some_and(|(channel, id, attachment)| {
-						audio_attachment_rendered(&self.state, *channel, *id, attachment)
+						audio_attachment_rendered(
+							&self.state,
+							*channel,
+							*id,
+							attachment,
+							audio_origin,
+						)
 					});
 			let player = self.messaging.video();
 			if self.state.demo
@@ -6397,18 +6533,21 @@ impl eframe::App for Desktop {
 				}
 			}
 			for key in self.messaging.take_avatar_requests() {
+				let animate = self.messaging.wants_avatar_animation(&key);
 				if !self
 					.avatars
 					.as_ref()
-					.is_some_and(|worker| worker.request(key.clone()))
+					.is_some_and(|worker| worker.request_with_animation(key.clone(), animate))
 				{
 					self.messaging.accept_avatar(&ctx, key, None);
 				}
 			}
-			// Return freed heap pages promptly after large idle artwork/animation evictions.
-			if self.messaging.take_freed_memory_bytes() >= 4 * 1024 * 1024 {
-				platform::memory::release_freed_memory();
+			if let Some(worker) = &self.avatars {
+				for key in self.messaging.take_cancelled_avatar_requests() {
+					worker.cancel(&key);
+				}
 			}
+			self.reclaim_artwork_memory();
 			if let Some(delay) = self.messaging.take_animation_paint_only()
 				&& let Some(presenter) = paint_only_requester(frame)
 			{
@@ -6733,10 +6872,17 @@ mod tests {
 			&state,
 			channel,
 			message,
-			&attachment
+			&attachment,
+			ui::AudioOrigin::Attachment
 		));
 		// Another message's attachment never keeps the player alive.
-		assert!(!audio_attachment_rendered(&state, channel, message, &other));
+		assert!(!audio_attachment_rendered(
+			&state,
+			channel,
+			message,
+			&other,
+			ui::AudioOrigin::Attachment
+		));
 		// A retained deleted message keeps its card, so playback continues.
 		state.set_preserve_deleted_messages(true);
 		state.apply(Envelope {
@@ -6751,7 +6897,8 @@ mod tests {
 			&state,
 			channel,
 			message,
-			&attachment
+			&attachment,
+			ui::AudioOrigin::Attachment
 		));
 		// Dropping the retained payload removes the card with it.
 		state.set_preserve_deleted_messages(false);
@@ -6759,7 +6906,25 @@ mod tests {
 			&state,
 			channel,
 			message,
-			&attachment
+			&attachment,
+			ui::AudioOrigin::Attachment
+		));
+		// An audio link card plays by its embed: it is no attachment, and an edited-away link
+		// ends it like a removed attachment.
+		let mut state = test_support::audio_embed_demo_state();
+		let message = state.timeline.get(model::Id(604)).cloned().unwrap();
+		let (channel, id) = (message.channel, message.id);
+		let clip = ui::audio_link(&message.embeds[0]).unwrap();
+		let (embed, attachment) = (ui::AudioOrigin::Embed, ui::AudioOrigin::Attachment);
+		assert!(audio_attachment_rendered(&state, channel, id, &clip, embed));
+		assert!(!audio_attachment_rendered(
+			&state, channel, id, &clip, attachment
+		));
+		let mut edited = message.clone();
+		edited.embeds.clear();
+		state.timeline.insert(edited, false, false).unwrap();
+		assert!(!audio_attachment_rendered(
+			&state, channel, id, &clip, embed
 		));
 	}
 	#[cfg(feature = "demo")]

@@ -413,7 +413,8 @@ impl State {
 			|| !self.can_view(channel)
 			|| !self.channels.iter().any(|known| {
 				known.id == channel && known.guild == Some(guild) && known.supports_text()
-			}) || updates.len() > 100
+			})
+			|| updates.len() > 100
 			|| updates.iter().enumerate().any(|(index, update)| {
 				!update.valid()
 					|| updates[..index]
@@ -512,6 +513,7 @@ mod tests {
 			}],
 			channels: vec![Channel {
 				user_limit: None,
+				bitrate: None,
 				slowmode: 0,
 				id: Id(1),
 				guild: Some(Id(10)),
@@ -926,7 +928,8 @@ mod tests {
 						_ => None,
 					})
 					.map(Member::bytes)
-					.sum::<usize>() <= 128 * 1024
+					.sum::<usize>()
+					<= 128 * 1024
 			);
 		}
 		{
@@ -1273,6 +1276,7 @@ mod tests {
 			name: "Synthetic game".into(),
 			details: Some("In a match".into()),
 			state: None,
+			large_text: None,
 			image: None,
 			small_image: None,
 			ends_at: None,
@@ -1358,7 +1362,8 @@ mod tests {
 					.direct_presences
 					.iter()
 					.map(MemberPresence::heap_bytes)
-					.sum::<usize>() + state.direct_presences.capacity() * size_of::<MemberPresence>()
+					.sum::<usize>()
+					+ state.direct_presences.capacity() * size_of::<MemberPresence>()
 					<= MAX_DIRECT_PRESENCE_BYTES
 			);
 			assert!(state.presence_for(Id(2)).is_none());
@@ -1396,6 +1401,7 @@ mod tests {
 			name: "\u{1f642}".repeat(128),
 			details: Some("\u{1f642}".repeat(128)),
 			state: Some("\u{1f642}".repeat(128)),
+			large_text: None,
 			..activity()
 		};
 		let large = direct_update(

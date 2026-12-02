@@ -132,7 +132,8 @@ pub fn show(
 				reaction_button(ui.ctx(), media.0, &reaction.emoji, reaction.count, media.1);
 			let response = ui.add_enabled(
 				!writing
-					&& !refreshing && reaction.emoji.name.is_some()
+					&& !refreshing
+					&& reaction.emoji.name.is_some()
 					&& can_react(&reaction.emoji, !reaction.me),
 				button
 					.gap(4.0)
@@ -225,7 +226,8 @@ pub fn show(
 				});
 			if secondary_clicked {
 				action = Some(Action::Inspect(reaction.emoji.clone(), true));
-			} else if clicked {
+			}
+			if clicked {
 				action = Some(Action::Toggle(reaction.emoji.clone()));
 			}
 		}
@@ -398,7 +400,8 @@ pub fn show_users(
 							)
 							.selected(selected),
 						)
-						.clicked() && !selected
+						.clicked()
+						&& !selected
 					{
 						select = Some(reaction.emoji.clone());
 					}

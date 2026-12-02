@@ -1,4 +1,5 @@
-//! Explicit, memory-only MP3/WAV/Ogg playback. One lazy worker, one replaceable request.
+//! Explicit, memory-only MP3/WAV/Ogg playback for audio attachments and direct audio links.
+//! One lazy worker, one replaceable request.
 #[path = "audio/source.rs"]
 mod source;
 #[path = "audio/streaming.rs"]
@@ -89,7 +90,9 @@ impl Gate {
 struct Request {
 	generation: u64,
 	url: Option<url::Url>,
-	expected: usize,
+	/// The attachment's byte size. `None` for an audio link's file, which carries none and learns
+	/// it from its first range.
+	expected: Option<usize>,
 	#[cfg(feature = "demo")]
 	voice_message: bool,
 	duration: Duration,
@@ -106,40 +109,61 @@ pub struct Audio {
 	status: Status,
 }
 impl Audio {
-	/// Replace playback with a validated attachment; fetching and output stay on the worker.
+	/// Replace playback with a validated attachment or direct audio link; fetching and output
+	/// stay on the worker.
 	pub fn start(
 		&mut self,
 		attachment: Attachment,
+		origin: ui::AudioOrigin,
 		runtime: &tokio::runtime::Handle,
 		context: &eframe::egui::Context,
 		demo: bool,
 	) -> Result<(), &'static str> {
 		self.stop();
-		let result = self.start_inner(attachment, runtime, context, demo);
+		let result = self.start_inner(attachment, origin, runtime, context, demo);
 		if let Err(error) = result {
 			self.status.state = State::Failed(error);
 		}
 		result
 	}
-	/// Admit a nonempty attachment through the shared CDN validator and publish one request.
+	/// Admit a nonempty attachment through the shared CDN validator, or a proxied audio link, and
+	/// publish one request.
 	fn start_inner(
 		&mut self,
 		attachment: Attachment,
+		origin: ui::AudioOrigin,
 		runtime: &tokio::runtime::Handle,
 		context: &eframe::egui::Context,
 		demo: bool,
 	) -> Result<(), &'static str> {
-		let expected = usize::try_from(attachment.size)
-			.ok()
-			.filter(|size| *size > 0)
-			.ok_or("Audio attachment size is invalid")?;
-		let url = if demo {
-			None
+		let (url, expected) = if origin == ui::AudioOrigin::Embed {
+			if demo {
+				(None, None)
+			} else {
+				// An audio link's proxied file is read like an attachment; its first range
+				// reports a size the embed does not carry.
+				let link = attachment
+					.media
+					.proxy_url
+					.as_deref()
+					.and_then(crate::avatars::embed_audio_url)
+					.ok_or("Audio link unavailable")?;
+				(Some(link), None)
+			}
 		} else {
-			Some(
-				crate::downloads::original_url(&attachment)
-					.ok_or("Audio attachment unavailable")?,
-			)
+			let expected = usize::try_from(attachment.size)
+				.ok()
+				.filter(|size| *size > 0)
+				.ok_or("Audio attachment size is invalid")?;
+			let url = if demo {
+				None
+			} else {
+				Some(
+					crate::downloads::original_url(&attachment)
+						.ok_or("Audio attachment unavailable")?,
+				)
+			};
+			(url, Some(expected))
 		};
 		if self.worker.is_none() {
 			let (requests, receiver) = watch::channel(None);
@@ -895,7 +919,13 @@ fn check_large_attachment_admission() {
 				attachment.media.url =
 					Some(format!("https://{host}/{path}?ex=123&is=123&hm=synthetic&"));
 				assert_eq!(
-					audio.start(attachment.clone(), runtime.handle(), &context, false),
+					audio.start(
+						attachment.clone(),
+						ui::AudioOrigin::Attachment,
+						runtime.handle(),
+						&context,
+						false,
+					),
 					Ok(()),
 					"{host}/{path}"
 				);
@@ -903,7 +933,7 @@ fn check_large_attachment_admission() {
 				{
 					let published = receiver.borrow();
 					let request = published.as_ref().expect("large attachment admitted");
-					assert_eq!(request.expected, attachment.size as usize);
+					assert_eq!(request.expected, Some(attachment.size as usize));
 					assert_eq!(
 						request.url.as_ref().unwrap().as_str(),
 						format!("https://cdn.discordapp.com/{path}?ex=123&is=123&hm=synthetic&")
@@ -919,7 +949,13 @@ fn check_large_attachment_admission() {
 		attachment.size = size;
 		assert!(
 			audio
-				.start(attachment.clone(), runtime.handle(), &context, false)
+				.start(
+					attachment.clone(),
+					ui::AudioOrigin::Attachment,
+					runtime.handle(),
+					&context,
+					false,
+				)
 				.is_err()
 		);
 		assert!(matches!(audio.status.state, State::Failed(_)));
@@ -941,7 +977,7 @@ pub fn debug_voice_message_check() {
 		let request = Request {
 			generation: 0,
 			url: None,
-			expected: 1,
+			expected: Some(1),
 			voice_message,
 			duration: Duration::ZERO,
 		};

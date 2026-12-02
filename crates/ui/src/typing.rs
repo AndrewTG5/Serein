@@ -61,8 +61,8 @@ fn name(state: &State, channel: Id, user: Id) -> Option<&str> {
 		})
 }
 
-/// Text runs for the indicator; `true` marks a typist name rendered in the strong weight.
-fn segments(state: &State, channel: Id, now: Instant) -> Option<Vec<(String, bool)>> {
+/// Text runs for the indicator; `Some(user)` marks a typist name, rendered in the strong weight.
+fn segments(state: &State, channel: Id, now: Instant) -> Option<Vec<(String, Option<Id>)>> {
 	if state.selected != Some(channel) {
 		return None;
 	}
@@ -79,7 +79,7 @@ fn segments(state: &State, channel: Id, now: Instant) -> Option<Vec<(String, boo
 				.map(|c| if c.is_control() { ' ' } else { c })
 				.collect();
 			if !name.trim().is_empty() {
-				names.push(name);
+				names.push((name, user));
 			}
 		}
 	}
@@ -98,28 +98,28 @@ fn segments(state: &State, channel: Id, now: Instant) -> Option<Vec<(String, boo
 			} else {
 				format!("{count} people are typing…")
 			},
-			false,
+			None,
 		)]);
 	}
 	let others = count - names.len();
-	let mut out: Vec<(String, bool)> = Vec::with_capacity(names.len() * 2 + 2);
+	let mut out: Vec<(String, Option<Id>)> = Vec::with_capacity(names.len() * 2 + 2);
 	let last_index = names.len() - 1 + usize::from(others > 0);
-	for (index, name) in names.into_iter().enumerate() {
+	for (index, (name, user)) in names.into_iter().enumerate() {
 		if index > 0 {
 			out.push((
 				if index == last_index { " and " } else { ", " }.into(),
-				false,
+				None,
 			));
 		}
-		out.push((name, true));
+		out.push((name, Some(user)));
 	}
 	if others > 0 {
 		out.push((
 			format!(" and {others} other{}", if others == 1 { "" } else { "s" }),
-			false,
+			None,
 		));
 	}
-	out.push((verb.into(), false));
+	out.push((verb.into(), None));
 	Some(out)
 }
 
@@ -148,6 +148,7 @@ pub(super) fn overlay(
 	state: &State,
 	channel: Id,
 	now: Instant,
+	_background: egui::Color32,
 ) {
 	let colors = crate::design::palette(ui);
 	let Some(segments) = segments(state, channel, now) else {
@@ -187,24 +188,24 @@ pub(super) fn overlay(
 	job.wrap.max_rows = 1;
 	job.wrap.break_anywhere = true;
 	let strong = crate::design::semibold_family(ui.ctx());
-	for (text, is_name) in &segments {
+	for (text, user) in &segments {
+		let color = match user {
+			Some(_) => colors.text_strong,
+			None => colors.muted,
+		};
 		job.append(
 			text,
 			0.0,
 			egui::TextFormat {
 				font_id: egui::FontId::new(
 					TEXT_SIZE,
-					if *is_name {
+					if user.is_some() {
 						strong.clone()
 					} else {
 						egui::FontFamily::Proportional
 					},
 				),
-				color: if *is_name {
-					colors.text_strong
-				} else {
-					colors.muted
-				},
+				color,
 				..Default::default()
 			},
 		);
@@ -252,6 +253,7 @@ mod tests {
 			}),
 			channels: vec![Channel {
 				user_limit: None,
+				bitrate: None,
 				slowmode: 0,
 				id: Id(10),
 				guild: None,
@@ -305,6 +307,34 @@ mod tests {
 	}
 
 	#[test]
+	fn typist_names_carry_their_person_for_role_colors() {
+		let now = Instant::now();
+		let mut state = state();
+		for user in [1, 2] {
+			state.observe_typing_at(
+				Signal {
+					channel: Id(10),
+					user: Id(user),
+					timestamp: 1_000,
+				},
+				SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+				now,
+			);
+		}
+		let people: Vec<_> = segments(&state, Id(10), now)
+			.unwrap()
+			.into_iter()
+			.filter_map(|(text, user)| user.map(|user| (text, user)))
+			.collect();
+		assert_eq!(people, [("Alex".into(), Id(1)), ("Robin".into(), Id(2))]);
+		assert_eq!(
+			state.live_member_name_color(Id(10), Id(1)),
+			None,
+			"a direct message has no roles to color by"
+		);
+	}
+
+	#[test]
 	fn bounded_names_and_expiry_render_without_idle_repaints_or_scope_leaks() {
 		let now = Instant::now();
 		let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
@@ -350,7 +380,14 @@ mod tests {
 								egui::pos2(0.0, 100.0 - OVERLAY_HEIGHT),
 								egui::vec2(width, OVERLAY_HEIGHT),
 							);
-							overlay(ui, rect, &state, Id(10), instant);
+							overlay(
+								ui,
+								rect,
+								&state,
+								Id(10),
+								instant,
+								crate::design::palette(ui).chat,
+							);
 							assert!(rect.width() <= width);
 							assert_eq!(*row_height.get_or_insert(rect.height()), rect.height());
 						},
@@ -421,7 +458,14 @@ mod tests {
 						egui::pos2(0.0, 100.0 - OVERLAY_HEIGHT),
 						egui::vec2(400.0, OVERLAY_HEIGHT),
 					);
-					overlay(ui, rect, &state, Id(10), now);
+					overlay(
+						ui,
+						rect,
+						&state,
+						Id(10),
+						now,
+						crate::design::palette(ui).chat,
+					);
 					crate::profiles::typing_badge(
 						ui,
 						egui::Rect::from_min_size(egui::pos2(300.0, 0.0), egui::vec2(40.0, 40.0)),
@@ -511,6 +555,7 @@ mod tests {
 		typist.name = "Synthetic typist".into();
 		state.channels.push(Channel {
 			user_limit: None,
+			bitrate: None,
 			slowmode: 0,
 			id: channel,
 			guild: Some(Id(50)),

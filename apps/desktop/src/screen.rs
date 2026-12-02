@@ -25,6 +25,7 @@ fn note(event: &str, reason: &str) {
 	}
 }
 
+#[derive(Clone)]
 pub(super) struct Call<'a> {
 	pub generation: u64,
 	pub channel: Id,
@@ -796,7 +797,7 @@ mod tests {
 			participants: vec![],
 			error: None,
 			reconnecting: None,
-			watching: None,
+			watching: [None; client_core::voice::MAX_WATCHED_STREAMS],
 		});
 		let mut screen = Screen {
 			pending: Some(Pending {

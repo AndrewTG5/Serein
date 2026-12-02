@@ -6,6 +6,7 @@ pub mod compositor;
 pub mod heic;
 pub mod idle;
 mod login_keyring;
+pub mod media_timer;
 pub mod memory;
 pub mod notifications;
 pub mod plaintext_login;

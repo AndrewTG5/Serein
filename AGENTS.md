@@ -86,7 +86,7 @@ This fork builds **only** on this Arch Linux machine for exactly two machines:
 
 1. **Linux target:** Intel Core Ultra 7 258V (Lunar Lake) on Arch Linux, **KDE Plasma on Wayland only**.
    Linux builds must always use `march=lunarlake` (`-C target-cpu=lunarlake` / `-march=lunarlake`).
-2. **Windows target:** AMD Ryzen 9 9950X3D + NVIDIA RTX 5070 Ti on **Windows 11 x86_64**, cross-compiled
+2. **Windows target:** AMD Ryzen 9 9950X3D (iGPU disabled in BIOS) + NVIDIA RTX 5070 Ti on **Windows 11 x86_64**, cross-compiled
    from Arch Linux using **`x86_64-pc-windows-gnu` (mingw-w64)**. Windows builds must always use
    `march=znver5` (`-C target-cpu=znver5` / `-march=znver5`).
 
@@ -141,7 +141,8 @@ When merging upstream, maintain these intentional fork decisions:
   - Non-KDE desktop workarounds are removed: Hyprland tray socket & `SystemClock` workaround, Niri PTS
     probe, COSMIC `copy_first`, GNOME `wayland-csd-adwaita` / Mutter idle / `gsettings` theme fallback.
   - Non-target Linux GPU paths are removed: NVIDIA-on-Linux (`nvh264enc`, GL mixer, PCI `0x10de`,
-    `crates/discord-voice/src/teardown.rs`), AMD PCI ID (`0x1002`), and legacy `vaapih264enc`.
+    `crates/discord-voice/src/teardown.rs`, `skip_nvidia_decoders` in `crates/platform/src/video/gst.rs`),
+    AMD PCI ID (`0x1002`), and legacy `vaapih264enc`.
     Keep modern VA-API (`vah264enc` + `vapostproc`) + OpenH264 software fallback, KDE KWin D-Bus
     script hiding (PID-based only), Wayland protocols (`ext-background-effect-v1`,
     `ext-idle-notify-v1`), and freedesktop portals (`ScreenCast`, `Settings`, `Inhibit`).
@@ -160,7 +161,7 @@ When merging upstream, maintain these intentional fork decisions:
   **Upstream merge note:** Upstream may implement a similar scrolling/trackpad feature; when merging
   upstream scrolling changes, present the differences between the upstream version and our fork version
   to the user as a question on which one to keep rather than silently choosing one.
-- **Windows = Windows 11 x64 (`x86_64-pc-windows-gnu`) portable package:**
+- **Windows = Windows 11 x64 26H2 or later (`x86_64-pc-windows-gnu`) portable package:**
   - Cross-compiled via `mingw-w64` (`x86_64-w64-mingw32-gcc` / `g++` / `ar` / `windres`) with static
     MinGW C++/GCC/winpthread runtime linking (`-static-libgcc`, `-static-libstdc++`, `-Wl,-Bstatic -lstdc++ -lwinpthread`,
     `BORING_BSSL_RUST_CPPLIB="static:-bundle=stdc++"`, and `CXXSTDLIB=""` for C++ crates)
@@ -220,6 +221,19 @@ When merging upstream, maintain these intentional fork decisions:
   - `apps/desktop/src/tray_window.rs` (`sync_start_hidden`) hides `--start-minimized` launches
     directly to the system tray on both Windows (`with_visible(false)`) and Plasma 6 (KWin hide)
     when `minimize_to_tray` is enabled and ready, falling back to taskbar-minimized otherwise.
+- **Offline-only local spellcheck:** Keep `spellbook`/`whatlang` composer spellcheck
+  (`apps/desktop/src/spelling.rs`, `crates/ui/src/spelling.rs`), but strip GitHub/LibreOffice
+  dictionary downloads and cache eviction; discover and load `.aff`/`.dic` pairs strictly from
+  local directories (`$XDG_DATA_DIRS/{hunspell,myspell,myspell/dicts}` + `<app_data>/dictionaries`
+  on Linux, `<app_data>/dictionaries` + `<exe_dir>/dictionaries` on Windows).
+- **Direct audio link playback only (no SoundCloud scraping):** Keep documented `audio` embed
+  inline playback via Discord's media proxy (`ui::audio_link`, range streaming in
+  `apps/desktop/src/audio/source.rs` and `streaming.rs`), and keep
+  `apps/desktop/src/audio/soundcloud.rs`, `ui::soundcloud_track`, and SoundCloud embed routing
+  removed.
+- **No Restart Serein action or shortcut:** Keep `platform::tray::Event::Restart`, tray
+  `"Restart Serein"`, `Ctrl+R` app restart, `restart_on_exit`, and `single_instance` restart
+  hand-off removed.
 - **Merge-conflict hygiene (do NOT modify):** Leave the remaining `vendor/` crates (`vendor/egui/`,
   `vendor/hpke-rs/`, `vendor/smithay-clipboard/`), unused keys in `crates/ui/locales/*/main.ftl`, and
   `assets/licenses/dependencies/` untouched so upstream dependency and i18n bumps merge without
