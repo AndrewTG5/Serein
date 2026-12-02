@@ -17,6 +17,12 @@ pub struct Hider {
 impl Hider {
 	/// Windows hides through winit, so nothing is detected here.
 	pub fn detect() -> Option<Self> {
+		Self::detect_with(|| {}, std::time::Duration::from_secs(2))
+	}
+	pub fn detect_with(
+		_wake: impl Fn() + Send + Sync + 'static,
+		_connect_budget: std::time::Duration,
+	) -> Option<Self> {
 		None
 	}
 	pub fn available(&self) -> bool {
@@ -33,8 +39,16 @@ impl Hider {
 impl Hider {
 	/// Detects KDE Plasma KWin scripting on Wayland. KWin needs a Tokio runtime context.
 	pub fn detect() -> Option<Self> {
+		Self::detect_with(|| {}, std::time::Duration::from_secs(2))
+	}
+
+	/// Detects KDE Plasma KWin scripting with a retry budget and readiness wake callback.
+	pub fn detect_with(
+		wake: impl Fn() + Send + Sync + 'static,
+		connect_budget: std::time::Duration,
+	) -> Option<Self> {
 		std::env::var_os("WAYLAND_DISPLAY")?;
-		let kwin = kwin::KWin::detect()?;
+		let kwin = kwin::KWin::detect_with(wake, connect_budget)?;
 		Some(Self { kwin })
 	}
 

@@ -1,5 +1,6 @@
 //! Shared window-close routing for all tray adapters. Exit checks remain in the desktop's rendered UI.
 use super::egui;
+use std::time::{Duration, Instant};
 
 pub struct State {
 	pub hidden: bool,
@@ -19,6 +20,8 @@ pub struct State {
 	/// minimized/occluded alone, so it never reports an unmapped window.
 	hide_pending: bool,
 	hide_wait: u8,
+	/// Pending `--start-minimized` hide-to-tray transition waiting for tray/KWin readiness.
+	start_hidden_deadline: Option<Instant>,
 	/// Compositor IPC for Wayland sessions where winit cannot hide (Hyprland, KWin).
 	compositor: Option<platform::compositor::Hider>,
 	/// Logout notice: a close while the session ends must exit, never hide to the tray.
@@ -33,6 +36,48 @@ enum HideOutcome {
 	Pending,
 	Hidden,
 	Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+enum StartHiddenAction {
+	Wait,
+	HideWindows,
+	HideCompositor,
+	FallbackRevealMinimized,
+	FallbackGiveUp,
+}
+
+#[allow(dead_code)]
+fn start_hidden_action(
+	tray_available: bool,
+	tray_expected: bool,
+	can_hide: bool,
+	compositor_usable: bool,
+	expired: bool,
+) -> StartHiddenAction {
+	if !tray_expected {
+		return if can_hide {
+			StartHiddenAction::FallbackRevealMinimized
+		} else {
+			StartHiddenAction::FallbackGiveUp
+		};
+	}
+	if can_hide {
+		if tray_available {
+			StartHiddenAction::HideWindows
+		} else if expired {
+			StartHiddenAction::FallbackRevealMinimized
+		} else {
+			StartHiddenAction::Wait
+		}
+	} else if tray_available && compositor_usable {
+		StartHiddenAction::HideCompositor
+	} else if expired {
+		StartHiddenAction::FallbackGiveUp
+	} else {
+		StartHiddenAction::Wait
+	}
 }
 
 fn hide_outcome(waited: u8, visible: Option<bool>, minimized: Option<bool>) -> HideOutcome {
@@ -55,6 +100,7 @@ impl Default for State {
 			system_close: false,
 			hide_pending: false,
 			hide_wait: 0,
+			start_hidden_deadline: None,
 			compositor: platform::compositor::Hider::detect(),
 			session: None,
 		}
@@ -62,6 +108,75 @@ impl Default for State {
 }
 
 impl State {
+	/// Constructs window state with an autostart-aware compositor connect budget and wakeup.
+	#[allow(dead_code)]
+	pub fn new(ctx: &egui::Context, autostart: bool) -> Self {
+		let wake = ctx.clone();
+		let budget = if autostart {
+			Duration::from_secs(15)
+		} else {
+			Duration::from_secs(2)
+		};
+		Self {
+			compositor: platform::compositor::Hider::detect_with(
+				move || wake.request_repaint(),
+				budget,
+			),
+			..Self::default()
+		}
+	}
+
+	/// Marks a `--start-minimized` launch that should hide into the tray once ready.
+	#[allow(dead_code)]
+	pub fn begin_start_hidden(&mut self, timeout: Duration) {
+		self.start_hidden_deadline = Some(Instant::now() + timeout);
+	}
+
+	/// Resolves a pending `--start-minimized` hide-to-tray transition after tray sync.
+	#[allow(dead_code)]
+	pub fn sync_start_hidden(
+		&mut self,
+		ctx: &egui::Context,
+		tray_available: bool,
+		tray_expected: bool,
+		can_hide: bool,
+	) {
+		let Some(deadline) = self.start_hidden_deadline else {
+			return;
+		};
+		let expired = Instant::now() >= deadline;
+		match start_hidden_action(
+			tray_available,
+			tray_expected,
+			can_hide,
+			usable(&self.compositor).is_some(),
+			expired,
+		) {
+			StartHiddenAction::Wait => {
+				ctx.request_repaint_after(Duration::from_millis(250));
+			}
+			StartHiddenAction::HideWindows => {
+				self.hidden = true;
+				self.start_hidden_deadline = None;
+			}
+			StartHiddenAction::HideCompositor => {
+				self.hidden = true;
+				self.start_hidden_deadline = None;
+				if let Some(compositor) = usable(&self.compositor) {
+					compositor.hide();
+				}
+			}
+			StartHiddenAction::FallbackRevealMinimized => {
+				self.start_hidden_deadline = None;
+				ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+				ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+			}
+			StartHiddenAction::FallbackGiveUp => {
+				self.start_hidden_deadline = None;
+			}
+		}
+	}
+
 	/// Follows the desktop session so logout can exit a window hidden to the tray. Needs a Tokio
 	/// runtime context.
 	#[allow(dead_code)]
@@ -83,6 +198,7 @@ impl State {
 		self.hidden = false;
 		self.tray_minimized = false;
 		self.hide_pending = false;
+		self.start_hidden_deadline = None;
 		if let Some(compositor) = &self.compositor {
 			compositor.show();
 		}
@@ -292,5 +408,57 @@ mod tests {
 			HideOutcome::Failed,
 			"missing minimized state cannot confirm a hide either"
 		);
+	}
+
+	#[test]
+	fn start_hidden_hides_to_tray_or_falls_back_safely() {
+		use super::{StartHiddenAction, State, start_hidden_action};
+		use std::time::Duration;
+
+		assert_eq!(
+			start_hidden_action(true, true, true, false, false),
+			StartHiddenAction::HideWindows
+		);
+		assert_eq!(
+			start_hidden_action(false, true, true, false, false),
+			StartHiddenAction::Wait
+		);
+		assert_eq!(
+			start_hidden_action(false, true, true, false, true),
+			StartHiddenAction::FallbackRevealMinimized
+		);
+		assert_eq!(
+			start_hidden_action(true, false, true, false, false),
+			StartHiddenAction::FallbackRevealMinimized
+		);
+
+		assert_eq!(
+			start_hidden_action(true, true, false, true, false),
+			StartHiddenAction::HideCompositor
+		);
+		assert_eq!(
+			start_hidden_action(true, true, false, false, false),
+			StartHiddenAction::Wait
+		);
+		assert_eq!(
+			start_hidden_action(false, true, false, true, false),
+			StartHiddenAction::Wait
+		);
+		assert_eq!(
+			start_hidden_action(true, true, false, false, true),
+			StartHiddenAction::FallbackGiveUp
+		);
+		assert_eq!(
+			start_hidden_action(true, false, false, true, false),
+			StartHiddenAction::FallbackGiveUp
+		);
+
+		let ctx = super::egui::Context::default();
+		let mut state = State::default();
+		state.begin_start_hidden(Duration::from_secs(5));
+		assert!(state.start_hidden_deadline.is_some());
+		state.show(&ctx);
+		assert!(state.start_hidden_deadline.is_none());
+		assert!(!state.hidden);
 	}
 }

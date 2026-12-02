@@ -46,6 +46,15 @@ impl Tray {
 		wake: impl Fn() + Send + Sync + 'static,
 		restore: impl Fn() + Send + Sync + 'static,
 	) -> Result<Self, &'static str> {
+		Self::new_with_wait(wake, restore, Duration::from_secs(3))
+	}
+
+	/// Like [`Self::new`], waiting up to `host_wait` for `StatusNotifierWatcher` to appear.
+	pub fn new_with_wait(
+		wake: impl Fn() + Send + Sync + 'static,
+		restore: impl Fn() + Send + Sync + 'static,
+		host_wait: Duration,
+	) -> Result<Self, &'static str> {
 		let runtime = tokio::runtime::Handle::try_current()
 			.map_err(|_| "The tray requires the application runtime.")?;
 		let events = Arc::new(Events {
@@ -58,6 +67,14 @@ impl Tray {
 		let (menu, mut menus) = watch::channel(MenuState::default());
 		let worker_events = events.clone();
 		runtime.spawn(async move {
+			match wait_for_watcher(&mut stopped, host_wait).await {
+				WatcherWait::Ready => {}
+				WatcherWait::TimedOut => {
+					worker_events.push(Event::Unavailable);
+					return;
+				}
+				WatcherWait::Stopped => return,
+			}
 			let Ok(icon) = image::load_from_memory_with_format(
 				include_bytes!("../../../../assets/brand/serein-tray.png"),
 				image::ImageFormat::Png,
@@ -350,5 +367,38 @@ impl ksni::Tray for Item {
 	fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
 		self.events.push(Event::Unavailable);
 		false
+	}
+}
+
+enum WatcherWait {
+	Ready,
+	TimedOut,
+	Stopped,
+}
+
+async fn wait_for_watcher(stopped: &mut oneshot::Receiver<()>, host_wait: Duration) -> WatcherWait {
+	const POLL_INTERVAL: Duration = Duration::from_millis(250);
+	let deadline = tokio::time::Instant::now() + host_wait;
+	loop {
+		let check = tokio::select! {
+			_ = &mut *stopped => return WatcherWait::Stopped,
+			result = tokio::time::timeout(Duration::from_secs(3), async {
+				let bus = zbus::Connection::session().await?;
+				let dbus = zbus::fdo::DBusProxy::new(&bus).await?;
+				dbus.name_has_owner("org.kde.StatusNotifierWatcher".try_into().unwrap()).await
+			}) => result,
+		};
+		if matches!(check, Ok(Ok(true))) {
+			return WatcherWait::Ready;
+		}
+		let now = tokio::time::Instant::now();
+		if now >= deadline {
+			return WatcherWait::TimedOut;
+		}
+		let wait = POLL_INTERVAL.min(deadline.saturating_duration_since(now));
+		tokio::select! {
+			_ = &mut *stopped => return WatcherWait::Stopped,
+			() = tokio::time::sleep(wait) => {}
+		}
 	}
 }

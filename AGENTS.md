@@ -209,6 +209,17 @@ When merging upstream, maintain these intentional fork decisions:
   `vendor/davey`, and `vendor/wry` are removed on this fork in favor of crates.io (Vulkan-only so
   `gpu-allocator` D3D12 bindings are unused, and `davey`/`wry` manifest-only patches are unnecessary
   for native builds).
+- **KDE Plasma 6 XDG autostart & cross-platform hide-to-tray `--start-minimized`:**
+  - `crates/platform/src/startup.rs` + `crates/platform/src/startup/linux.rs` enable opt-in
+    autostart on Linux via `$XDG_CONFIG_HOME/autostart/cz.viceverse.serein.desktop` (tolerating
+    Plasma System Settings `Hidden=true` / `X-GNOME-Autostart-enabled=false` and extra keys while
+    validating `Exec=` against `current_exe()`).
+  - `crates/platform/src/tray/linux.rs` (`Tray::new_with_wait`) and
+    `crates/platform/src/compositor/kwin.rs` (`KWin::detect_with` + `windowAdded` fallback) retry
+    D-Bus readiness for up to 15 s on `--autostart` launches.
+  - `apps/desktop/src/tray_window.rs` (`sync_start_hidden`) hides `--start-minimized` launches
+    directly to the system tray on both Windows (`with_visible(false)`) and Plasma 6 (KWin hide)
+    when `minimize_to_tray` is enabled and ready, falling back to taskbar-minimized otherwise.
 - **Merge-conflict hygiene (do NOT modify):** Leave the remaining `vendor/` crates (`vendor/egui/`,
   `vendor/hpke-rs/`, `vendor/smithay-clipboard/`), unused keys in `crates/ui/locales/*/main.ftl`, and
   `assets/licenses/dependencies/` untouched so upstream dependency and i18n bumps merge without

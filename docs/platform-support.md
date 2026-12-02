@@ -370,24 +370,26 @@ prepared on macOS; NixOS/Hyprland and Flatpak desktop validation remain pending.
 
 ## Opt-in automatic startup
 
-General settings offer automatic launch at Windows sign-in and a dependent Start
-Serein minimized preference. Both default off. Registration uses the current user's
-Run key; no administrator access, service, scheduled task or new dependency is needed.
-Windows Startup Apps can override this registration. Disable startup before deleting
-a portable installation, or re-enable it after moving the executable.
-Minimized launches stay in the taskbar even when the saved tray preference is enabled;
-the tray can attach safely after a minimized launch. Tray failures leave the window
-recoverable. Without a tray icon the Close button still exits, and the tray Quit action retains unsaved
-work checks. macOS registers a per-user `~/Library/LaunchAgents/cz.viceverse.serein.startup.plist`
-for the next graphical login, with the same launch flags. Turning it off removes only
-that file. It does not launch a second client when enabled or restart after Quit.
-Re-enable startup after moving the executable; disable it before uninstalling. macOS
-Login Items settings can independently block launch. Built-in Linux autostart remains
-unavailable; desktop-session entries can launch `serein --start-minimized`, while ordinary
-launches without the flag remain visible.
-Native macOS sign-out/sign-in remains unverified.
-Offline tests cover isolated registry writes/removal, launch flags and settings
-interaction; an actual Windows sign-out/sign-in has not been exercised.
+General settings offer automatic launch at desktop sign-in and a dependent Start
+Serein minimized preference. Both default off.
+- **Windows:** Registration uses the current user's Run key; no administrator access, service,
+  scheduled task or new dependency is needed. Windows Startup Apps can override this registration.
+- **Linux (KDE Plasma 6 / XDG Autostart):** Registration writes only the current user's
+  `$XDG_CONFIG_HOME/autostart/cz.viceverse.serein.desktop` (falling back to
+  `~/.config/autostart/cz.viceverse.serein.desktop`). Turning it off removes that file. Plasma
+  System Settings → Autostart can also toggle `Hidden=true` or add desktop metadata while keeping
+  the matching binary registration intact.
+
+Disable startup before deleting a portable installation, or re-enable it after moving the
+executable. On `--start-minimized`, both Windows and Plasma 6 hide directly to the system tray when
+Minimize to tray is enabled and ready (waiting out bounded login-time D-Bus startup for
+`StatusNotifierWatcher` and KWin scripting on Plasma 6), and fall back to taskbar-minimized
+without stranding an invisible window if the tray or KWin hider is disabled or unavailable. Ordinary
+launches without `--start-minimized` remain visible.
+
+Offline tests cover isolated registry and XDG `.desktop` writes/removal, launch flags, hide-to-tray
+fallback logic and settings interaction; an actual Windows sign-out/sign-in or Plasma 6 graphical
+login remains unverified.
 
 ## In-app updates
 

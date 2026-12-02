@@ -327,6 +327,7 @@ fn main() -> eframe::Result {
 	}
 
 	let demo = std::env::args().any(|arg| arg == "--demo");
+	let autostart = startup::autostart_launch(demo, std::env::args());
 	let start_minimized = startup::minimized_launch(demo, std::env::args());
 	if !cfg!(feature = "demo")
 		&& std::env::args().any(|arg| arg == "--demo" || arg.starts_with("--demo-"))
@@ -446,6 +447,10 @@ fn main() -> eframe::Result {
 		Some(Err(error)) => Err(*error),
 		None => Ok(local_store::AppPreferences::default()),
 	};
+	let saved_minimize_to_tray = match &store {
+		Some(Ok(store)) => store.minimize_to_tray().unwrap_or(true),
+		_ => true,
+	};
 	let store = store.and_then(Result::ok);
 	// The owner's saved log level takes effect before the window, so an early defect leaves a
 	// trace instead of a description that has to be reconstructed afterwards.
@@ -510,6 +515,12 @@ fn main() -> eframe::Result {
 				.with_min_inner_size(app_settings::MIN_WINDOW_SIZE.map(|size| size as f32))
 				.with_active(!start_minimized)
 				.with_app_id("cz.viceverse.serein");
+			let builder =
+				if cfg!(target_os = "windows") && start_minimized && saved_minimize_to_tray {
+					builder.with_visible(false)
+				} else {
+					builder
+				};
 			#[cfg(any(target_os = "windows", target_os = "linux"))]
 			let builder = builder
 				.with_icon(eframe::icon_data::from_png_bytes(icon).expect("bundled app icon"));
@@ -544,6 +555,8 @@ fn main() -> eframe::Result {
 			let mut desktop = Desktop::new(
 				cc,
 				demo,
+				autostart,
+				saved_minimize_to_tray,
 				frame_sample,
 				transparency_available,
 				preferences,
@@ -560,8 +573,23 @@ fn main() -> eframe::Result {
 				app_settings::restore_window_geometry(&desktop.window, geometry);
 			}
 			if start_minimized {
-				cc.egui_ctx
-					.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+				if saved_minimize_to_tray {
+					let timeout = if autostart {
+						Duration::from_secs(20)
+					} else {
+						Duration::from_secs(5)
+					};
+					desktop.tray_window.begin_start_hidden(timeout);
+					if cfg!(target_os = "linux") {
+						cc.egui_ctx
+							.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+					} else {
+						cc.egui_ctx.request_repaint();
+					}
+				} else {
+					cc.egui_ctx
+						.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+				}
 			}
 			Ok(Box::new(desktop))
 		}),
@@ -868,6 +896,8 @@ struct Desktop {
 	system_theme: platform::system_theme::SystemTheme,
 	tray_error: Option<&'static str>,
 	tray_window: tray_window::State,
+	#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+	autostart: bool,
 	/// Show requests from later launches.
 	instance: platform::single_instance::Instance,
 	/// `--demo-reply`: keeps two synthetic typists active on the selected fixture channel.
@@ -1375,9 +1405,12 @@ fn align_undecorated_surface(window: &winit::window::Window) {
 }
 
 impl Desktop {
+	#[allow(clippy::too_many_arguments)]
 	fn new(
 		cc: &eframe::CreationContext<'_>,
 		demo: bool,
+		autostart: bool,
+		saved_minimize_to_tray: bool,
 		frame_sample: Option<(Duration, Duration)>,
 		transparency_available: bool,
 		preferences: Result<local_store::AppPreferences, local_store::StoreError>,
@@ -1613,7 +1646,7 @@ impl Desktop {
 		cache_pending += usize::from(presence_load_pending);
 		let mut app_settings = app_settings::Settings::from_preferences(preferences);
 		let mut reading = reading_settings::ReadingSettings::default();
-		let mut tray_setting = toggle_setting::Settings::with_default(true);
+		let mut tray_setting = toggle_setting::Settings::with_default(saved_minimize_to_tray);
 		if cache.as_ref().is_some_and(|cache| {
 			cache.queue(
 				state.generation,
@@ -2223,7 +2256,7 @@ impl Desktop {
 		// KWin hiding and the session monitor run their D-Bus workers on the application runtime.
 		let tray_window = {
 			let _runtime = runtime.enter();
-			let mut tray_window = tray_window::State::default();
+			let mut tray_window = tray_window::State::new(&cc.egui_ctx, autostart);
 			tray_window.watch_session(&cc.egui_ctx);
 			tray_window
 		};
@@ -2306,6 +2339,7 @@ impl Desktop {
 			startup,
 			tray: None,
 			tray_window,
+			autostart,
 			instance: Default::default(),
 			ptt_release: None,
 			ptt_chords: Vec::new(),
@@ -2557,9 +2591,15 @@ impl Desktop {
 			#[cfg(target_os = "linux")]
 			let tray = {
 				let _runtime = self.runtime.enter();
-				platform::tray::Tray::new(
+				let host_wait = if self.autostart {
+					Duration::from_secs(15)
+				} else {
+					Duration::from_secs(3)
+				};
+				platform::tray::Tray::new_with_wait(
 					move || wake.request_repaint(),
 					self.tray_window.restorer(),
+					host_wait,
 				)
 			};
 			#[cfg(not(target_os = "linux"))]
@@ -5527,6 +5567,12 @@ impl eframe::App for Desktop {
 			self.voice.stop();
 		}
 		self.sync_tray(ctx);
+		self.tray_window.sync_start_hidden(
+			ctx,
+			self.background_available(),
+			self.tray_setting.enabled && self.tray_error.is_none(),
+			self.window.is_visible().is_some(),
+		);
 		if self.state.voice.active.is_some() {
 			// Speaking, notices, remote video, devices, hotkeys and deadlines each wake the UI
 			// themselves; this heartbeat only bounds a missed wake, so a call does not repaint at 20 Hz.

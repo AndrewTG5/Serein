@@ -98,6 +98,10 @@ impl Startup {
 	}
 }
 
+pub fn autostart_launch(demo: bool, mut args: impl Iterator<Item = String>) -> bool {
+	!demo && args.any(|arg| arg == "--autostart")
+}
+
 pub fn minimized_launch(demo: bool, mut args: impl Iterator<Item = String>) -> bool {
 	!demo && args.any(|arg| arg == "--start-minimized")
 }
@@ -135,6 +139,10 @@ mod tests {
 				vec!["--autostart"],
 				vec!["--autostart", "--start-minimized"],
 			] {
+				assert_eq!(
+					autostart_launch(demo, args.iter().map(|s| s.to_string())),
+					!demo && args.contains(&"--autostart")
+				);
 				assert_eq!(
 					minimized_launch(demo, args.iter().map(|s| s.to_string())),
 					!demo && args.contains(&"--start-minimized")
