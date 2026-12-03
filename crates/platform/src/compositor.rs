@@ -28,6 +28,9 @@ impl Hider {
 	pub fn available(&self) -> bool {
 		false
 	}
+	pub fn take_hide_failed(&self) -> bool {
+		false
+	}
 	pub fn hide(&self) {}
 	pub fn show(&self) {}
 	pub fn minimize(&self) -> bool {
@@ -55,6 +58,11 @@ impl Hider {
 	/// False until KWin's scripting interface answered; callers then fall back to minimizing.
 	pub fn available(&self) -> bool {
 		self.kwin.available()
+	}
+
+	/// True once if KWin failed to execute the latest hide command.
+	pub fn take_hide_failed(&self) -> bool {
+		self.kwin.take_hide_failed()
 	}
 
 	/// Moves this process's windows out of sight without focusing a taskbar entry.

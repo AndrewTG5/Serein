@@ -92,6 +92,12 @@ fn hide_outcome(waited: u8, visible: Option<bool>, minimized: Option<bool>) -> H
 
 impl Default for State {
 	fn default() -> Self {
+		Self::with_compositor(platform::compositor::Hider::detect())
+	}
+}
+
+impl State {
+	fn with_compositor(compositor: Option<platform::compositor::Hider>) -> Self {
 		Self {
 			hidden: false,
 			tray_minimized: false,
@@ -101,13 +107,11 @@ impl Default for State {
 			hide_pending: false,
 			hide_wait: 0,
 			start_hidden_deadline: None,
-			compositor: platform::compositor::Hider::detect(),
+			compositor,
 			session: None,
 		}
 	}
-}
 
-impl State {
 	/// Constructs window state with an autostart-aware compositor connect budget and wakeup.
 	#[allow(dead_code)]
 	pub fn new(ctx: &egui::Context, autostart: bool) -> Self {
@@ -117,13 +121,10 @@ impl State {
 		} else {
 			Duration::from_secs(2)
 		};
-		Self {
-			compositor: platform::compositor::Hider::detect_with(
-				move || wake.request_repaint(),
-				budget,
-			),
-			..Self::default()
-		}
+		Self::with_compositor(platform::compositor::Hider::detect_with(
+			move || wake.request_repaint(),
+			budget,
+		))
 	}
 
 	/// Marks a `--start-minimized` launch that should hide into the tray once ready.
@@ -246,6 +247,27 @@ impl State {
 		can_hide: bool,
 		native_visible: Option<bool>,
 	) {
+		let (close, minimized, focused_now) = ctx.input(|input| {
+			(
+				input.viewport().close_requested(),
+				input.viewport().minimized,
+				input.events.contains(&egui::Event::WindowFocused(true)),
+			)
+		});
+		if self
+			.compositor
+			.as_ref()
+			.is_some_and(platform::compositor::Hider::take_hide_failed)
+			&& self.hidden
+		{
+			self.hidden = false;
+			self.tray_minimized = false;
+			ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+		}
+		if self.hidden && !self.hide_pending && (focused_now || native_visible == Some(true)) {
+			self.hidden = false;
+			self.tray_minimized = false;
+		}
 		let was_hidden = self.hidden;
 		if self.hidden && !tray_available {
 			self.show(ctx);
@@ -265,12 +287,6 @@ impl State {
 			self.exiting = true;
 			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 		}
-		let (close, minimized) = ctx.input(|input| {
-			(
-				input.viewport().close_requested(),
-				input.viewport().minimized,
-			)
-		});
 		if self.hide_pending {
 			match hide_outcome(self.hide_wait, native_visible, minimized) {
 				HideOutcome::Hidden => {
@@ -454,11 +470,54 @@ mod tests {
 		);
 
 		let ctx = super::egui::Context::default();
-		let mut state = State::default();
+		let mut state = State::with_compositor(None);
 		state.begin_start_hidden(Duration::from_secs(5));
 		assert!(state.start_hidden_deadline.is_some());
 		state.show(&ctx);
 		assert!(state.start_hidden_deadline.is_none());
 		assert!(!state.hidden);
+	}
+
+	#[test]
+	fn close_after_external_focus_hides_instead_of_exiting_while_hidden_close_still_exits() {
+		use super::State;
+		use super::egui::{Context, Event, RawInput, ViewportCommand, ViewportEvent, ViewportId};
+
+		let run_close = |state: &mut State, focused_now: bool| {
+			let ctx = Context::default();
+			let mut raw = RawInput::default();
+			if focused_now {
+				raw.events.push(Event::WindowFocused(true));
+			}
+			raw.viewports
+				.entry(ViewportId::ROOT)
+				.or_default()
+				.events
+				.push(ViewportEvent::Close);
+			let mut output = ctx.run_ui(raw, |ui| {
+				state.logic(ui.ctx(), true, false, None);
+			});
+			output.textures_delta.clear();
+			output
+		};
+
+		// A window that was marked hidden but then regained focus must still hide on close.
+		let mut restored = State::with_compositor(None);
+		restored.hidden = true;
+		let output = run_close(&mut restored, true);
+		let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+		assert!(commands.contains(&ViewportCommand::CancelClose));
+		assert!(commands.contains(&ViewportCommand::Minimized(true)));
+		assert!(!restored.system_close());
+		assert!(!restored.exiting);
+
+		// A genuinely hidden window closed without focus (e.g. Plasma logout) still exits.
+		let mut hidden = State::with_compositor(None);
+		hidden.hidden = true;
+		let output = run_close(&mut hidden, false);
+		let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+		assert!(!commands.contains(&ViewportCommand::CancelClose));
+		assert!(hidden.system_close());
+		assert!(hidden.exiting);
 	}
 }
