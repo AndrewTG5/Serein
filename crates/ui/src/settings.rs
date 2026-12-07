@@ -126,7 +126,7 @@ impl Page {
 				"appearance customization font typography import ttf otf primary accent hex window effects transparency blur gradient names cosmetics decorations theme dark light system mode zoom scale layout sidebar width people members member list reset colour color preset"
 			}
 			Self::Chat => {
-				"chat messages media reading animate animated gifs autoplay hide image links confirm confirmation external browser smooth scrolling scroll speed motion trackpad wheel hidden channels channel list reset emoji emojis nitro fake suggestions autocomplete locked emoticons chat box automatically convert keep deleted messages protector"
+				"chat messages media reading animate animated gifs autoplay hide image links spoiler spoilers blur blurred reveal confirm confirmation external browser smooth scrolling scroll speed motion trackpad wheel hidden channels channel list reset emoji emojis nitro fake suggestions autocomplete locked emoticons chat box automatically convert keep deleted messages protector"
 			}
 			Self::MessagingPermissions => {
 				"messaging permissions spam filters direct messages dm friend requests personalized connected games"
@@ -186,13 +186,7 @@ impl MessagingUi {
 			&& !self.ime_active
 			&& !egui::Popup::is_any_open(ctx)
 			&& ctx.memory(|memory| memory.top_modal_layer().is_none() || self.settings.open)
-			&& ctx.input(|input| {
-				input.focused
-					&& !input
-						.events
-						.iter()
-						.any(|event| matches!(event, egui::Event::Ime(_)))
-			})
+			&& ctx.input(|input| input.focused && !input.events.iter().any(crate::ime_updates_text))
 			&& ctx.input_mut(|input| {
 				self.keybinds
 					.chords(model::KeybindAction::ShowShortcuts)
@@ -214,9 +208,21 @@ impl MessagingUi {
 		self.settings.query.clear();
 	}
 
+	/// Opens user settings directly on the Profile page, either global or for `guild`.
+	pub fn open_profile_settings(&mut self, guild: Option<model::Id>) {
+		self.settings.open = true;
+		self.settings.page = Page::Profile;
+		self.settings.query.clear();
+		self.settings.editor.open_scope(guild);
+	}
 	/// Fixture-only entry point for the native offline settings preview.
 	pub fn preview_settings(&mut self, page: &str) {
 		self.settings.open = true;
+		if page == "server-profile" {
+			self.settings.page = Page::Profile;
+			self.settings.editor.open_scope(Some(model::Id(10)));
+			return;
+		}
 		if let Some(page) = Page::ALL
 			.into_iter()
 			.find(|candidate| {
@@ -673,6 +679,7 @@ impl MessagingUi {
 									.clicked()
 									{
 										self.settings.page = Page::Profile;
+										self.settings.editor.open_scope(None);
 									}
 								},
 							);

@@ -29,6 +29,7 @@ impl Audio {
 		send: Sender<AudioChunk>,
 		stop: Arc<AtomicBool>,
 		ready: Arc<AtomicBool>,
+		active: Arc<AtomicBool>,
 		audio_epoch: Arc<AtomicU64>,
 		window_process: Option<u32>,
 	) -> Result<Self, Cow<'static, str>> {
@@ -38,6 +39,7 @@ impl Audio {
 			send,
 			stop: stop.clone(),
 			ready,
+			active,
 			epoch: audio_epoch,
 			failed: failed.clone(),
 			code: code.clone(),
@@ -677,6 +679,7 @@ struct Samples {
 	send: Sender<AudioChunk>,
 	stop: Arc<AtomicBool>,
 	ready: Arc<AtomicBool>,
+	active: Arc<AtomicBool>,
 	epoch: Arc<AtomicU64>,
 	failed: Arc<AtomicBool>,
 	/// First Windows error code that ended capture, 0 when none.
@@ -685,6 +688,10 @@ struct Samples {
 }
 
 impl Samples {
+	fn can_send(&self) -> bool {
+		self.ready.load(Ordering::Acquire) && self.active.load(Ordering::Acquire)
+	}
+
 	/// Pushes under the current epoch, for tests.
 	#[cfg(test)]
 	fn push(&self, data: &[f32]) {
@@ -697,7 +704,7 @@ impl Samples {
 	/// stream refuses it without queueing.
 	fn push_at(&self, data: &[f32], epoch: u64) -> bool {
 		if self.stop.load(Ordering::Acquire)
-			|| !self.ready.load(Ordering::Acquire)
+			|| !self.can_send()
 			|| epoch != self.epoch.load(Ordering::Acquire)
 		{
 			return false;
@@ -723,7 +730,7 @@ impl Samples {
 				})
 				.collect();
 			if !self.stop.load(Ordering::Acquire)
-				&& self.ready.load(Ordering::Acquire)
+				&& self.can_send()
 				&& epoch == self.epoch.load(Ordering::Acquire)
 			{
 				permit.send(AudioChunk { samples, epoch });
@@ -746,6 +753,7 @@ mod tests {
 			send,
 			stop: Arc::new(AtomicBool::new(false)),
 			ready: Arc::new(AtomicBool::new(false)),
+			active: Arc::new(AtomicBool::new(true)),
 			epoch: Arc::new(AtomicU64::new(7)),
 			failed: Arc::new(AtomicBool::new(false)),
 			code: Arc::new(AtomicI32::new(0)),

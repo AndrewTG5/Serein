@@ -861,6 +861,8 @@ pub fn voice_demo_state() -> State {
 			server_deafened: false,
 			video: false,
 			streaming: false,
+			suppressed: false,
+			request_to_speak: false,
 		},
 		member: Some(Member {
 			roles: vec![],
@@ -906,6 +908,8 @@ pub fn voice_demo_state() -> State {
 			.collect(),
 		error: None,
 		reconnecting: None,
+		suppressed: false,
+		request_to_speak: false,
 	});
 	state.select(Id(25));
 	load_page(&mut state, None);
@@ -927,6 +931,8 @@ pub fn call_demo_state() -> State {
 		server_deafened: false,
 		video: false,
 		streaming: false,
+		suppressed: false,
+		request_to_speak: false,
 	};
 	state.voice.active = Some(Call {
 		watching: [None; client_core::voice::MAX_WATCHED_STREAMS],
@@ -943,6 +949,8 @@ pub fn call_demo_state() -> State {
 		participants: vec![participant(1, false), participant(2, true)],
 		error: None,
 		reconnecting: None,
+		suppressed: false,
+		request_to_speak: false,
 	});
 	state.status = "Offline call fixture · no microphone or network access";
 	state
@@ -1249,7 +1257,17 @@ pub fn forum_overview_demo_state() -> State {
 					(channel, Ok(model::forum::Summary {
 				messages: vec![id],
 				latest: Some(model::forum::Latest {
-					id, channel, author_id: Id(2), author: "Robin (synthetic)".into(),
+					id, channel, user: model::User {
+						kind: Default::default(),
+						webhook: false,
+						id: Id(2),
+						name: "Robin (synthetic)".into(),
+						username: None,
+						avatar: None,
+						discriminator: 0,
+						primary_guild: None,
+						cosmetics: None,
+					}, author: "Robin (synthetic)".into(),
 					roles: vec![], webhook: false,
 					excerpt: "An offline preview with a custom emoji <:preview:9002> and a ✨.".into(),
 				}),
@@ -1447,6 +1465,8 @@ pub fn permission_snapshot(state: &State) -> model::permissions::Snapshot {
 		| p::CONNECT
 		| p::SPEAK
 		| p::USE_VAD
+		| p::REQUEST_TO_SPEAK
+		| p::CHANGE_NICKNAME
 		| p::MANAGE_THREADS
 		| p::CREATE_PUBLIC_THREADS
 		| p::MANAGE_CHANNELS;
@@ -1570,7 +1590,8 @@ pub fn code_demo_state() -> State {
 	state
 }
 
-/// Offline video attachment. Desktop substitutes its generated MOV fixture only in --demo.
+/// Offline video attachment and video link embed. Desktop substitutes its generated MOV
+/// fixture for both only in --demo.
 pub fn video_demo_state() -> State {
 	let mut state = chat_demo_state();
 	state.timeline.clear();
@@ -1593,6 +1614,29 @@ pub fn video_demo_state() -> State {
 			height: 180,
 			..Default::default()
 		},
+	}];
+	state.timeline.insert(message, false, false).unwrap();
+	let mut message = self::message(602, Id(20));
+	message.content = "https://video.example/synthetic/clip".into();
+	message.attachments.clear();
+	message.embeds = vec![Embed {
+		kind: "video".into(),
+		title: Some("Synthetic link with a video".into()),
+		url: Some("https://video.example/synthetic/clip".into()),
+		provider: Some(EmbedAuthor {
+			name: "Video Example (synthetic)".into(),
+			..Default::default()
+		}),
+		video: Some(EmbedMedia {
+			url: Some("https://media.video.example/synthetic/clip.mp4".into()),
+			proxy_url: Some(
+				"https://images-ext-1.discordapp.net/external/synthetic-video-proxy-hash/https/media.video.example/synthetic/clip.mp4".into(),
+			),
+			width: 320,
+			height: 180,
+			..Default::default()
+		}),
+		..Default::default()
 	}];
 	state.timeline.insert(message, false, false).unwrap();
 	state.revision += 1;

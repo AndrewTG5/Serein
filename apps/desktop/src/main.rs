@@ -597,6 +597,19 @@ fn main() -> eframe::Result {
 		}),
 	)
 }
+/// `--demo-accent=rrggbb` under `--demo`; `None` ignores the flag outside the fixture.
+#[cfg(feature = "demo")]
+fn demo_accent() -> Option<[u8; 3]> {
+	if !std::env::args().any(|arg| arg == "--demo") {
+		return None;
+	}
+	let hex =
+		std::env::args().find_map(|arg| arg.strip_prefix("--demo-accent=").map(str::to_owned))?;
+	(hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+		.then(|| u32::from_str_radix(&hex, 16).ok())
+		.flatten()
+		.map(|value| [(value >> 16) as u8, (value >> 8) as u8, value as u8])
+}
 
 fn parse_frame_sample(demo: bool, value: &str) -> Result<(Duration, Duration), &'static str> {
 	let invalid = "Use --demo --demo-friends --demo-frame-sample=WARMUP,SAMPLE (whole seconds, warmup 1..600, sample 1..600)";
@@ -873,6 +886,8 @@ struct Desktop {
 	store: Option<credentials::Store>,
 	cache: Option<cache::Cache>,
 	cache_pending: usize,
+	/// Next save of the startup snapshot, set by READY and repeated while connected.
+	startup_save_due: Option<std::time::Instant>,
 	cache_clears: cache::HistoryClears,
 	cache_error: bool,
 	cache_status: &'static str,
@@ -916,6 +931,9 @@ struct Desktop {
 	/// `--demo-loading=partial`: loaded content, profiles and artwork are kept.
 	#[cfg(feature = "demo")]
 	demo_loading_partial: bool,
+	/// Per-guild edited server profiles kept in memory during an offline `--demo` session.
+	#[cfg(feature = "demo")]
+	demo_server_profiles: std::collections::BTreeMap<model::Id, model::UserProfile>,
 	variant_changed: bool,
 	pending_save: Option<Arc<SessionSecret>>,
 	/// Written under the account's own entry on every READY, including a launch restore, so
@@ -938,7 +956,8 @@ struct Desktop {
 	/// notice fades instead of staying until the next attempt.
 	sign_in_notice: Option<(&'static str, f64)>,
 	forgetting: bool,
-	confirming_close: bool,
+	/// Quitting waits, without asking, for saved-login removal and history cleanup to finish.
+	close_after_cleanup: bool,
 	confirming_logout: bool,
 	/// What the pending session teardown is for: logging out, switching or adding an account.
 	end_intent: SessionEnd,
@@ -1262,6 +1281,7 @@ fn demo_fetch(command: &Command) -> bool {
 		Command::GuildFolders(change) => change.is_none(),
 		Command::MessagingPermissions { change, .. } => change.is_none(),
 		Command::EditProfile { changes, .. } => changes.is_none(),
+		Command::EditServerProfile { changes, .. } => changes.is_none(),
 		Command::GifFavorites { change, .. } => change.is_none(),
 		Command::UserAction { action, .. } => matches!(action, user_actions::Action::LoadNote(_)),
 		Command::Polls(request) => matches!(request.action, polls::Action::Read),
@@ -1783,6 +1803,12 @@ impl Desktop {
 				.toasts
 				.push(ui::design::Level::Success, "Friend request sent");
 		}
+		// `--demo-hide-server-list`: starts with the server rail hidden, as the setting or the
+		// Toggle Server List shortcut would leave it.
+		#[cfg(feature = "demo")]
+		if demo && std::env::args().any(|arg| arg == "--demo-hide-server-list") {
+			messaging.hide_server_list = true;
+		}
 		// `--demo-call-stream`: the direct-message peer shares a synthetic screen this device is
 		// watching, so the stream stage renders offline without any capture or network.
 		#[cfg(feature = "demo")]
@@ -1888,6 +1914,10 @@ impl Desktop {
 			}) {
 			// `--demo-settings` or `--demo-settings=account` etc.
 			messaging.preview_settings(&page);
+		}
+		#[cfg(feature = "demo")]
+		if demo && std::env::args().any(|arg| arg == "--demo-plugin-interface") {
+			messaging.set_plugin_interface(Some(demo_plugin_interface()));
 		}
 		#[cfg(feature = "demo")]
 		if let Some(color) = demo_accent() {
@@ -2389,6 +2419,7 @@ impl Desktop {
 			cache,
 			cache_pending,
 			cache_clears: Default::default(),
+			startup_save_due: None,
 			cache_error: false,
 			cache_status: "Loading local appearance…",
 			appearance: egui::ThemePreference::System,
@@ -2423,6 +2454,8 @@ impl Desktop {
 			demo_loading,
 			#[cfg(feature = "demo")]
 			demo_loading_partial,
+			#[cfg(feature = "demo")]
+			demo_server_profiles: std::collections::BTreeMap::new(),
 			variant_changed: false,
 			pending_save: None,
 			pending_account_save: None,
@@ -2443,7 +2476,7 @@ impl Desktop {
 				"Could not read the saved login. Sign in again."
 			},
 			forgetting: false,
-			confirming_close: false,
+			close_after_cleanup: false,
 			confirming_logout: false,
 			end_intent: SessionEnd::Logout,
 			switching: None,
@@ -2696,7 +2729,7 @@ impl Desktop {
 					.voice
 					.active
 					.as_ref()
-					.is_some_and(|c| c.muted || c.server_muted);
+					.is_some_and(|c| c.muted || c.server_muted || c.stage_listen_only());
 			let speaking = self
 				.state
 				.user
@@ -3345,7 +3378,9 @@ impl Desktop {
 					use model::Patch;
 					let channel = action.channel();
 					let patch = match action {
-						Action::Leave(_) | Action::AddRecipient { .. } => None,
+						Action::Leave(_)
+						| Action::AddRecipient { .. }
+						| Action::RemoveRecipient { .. } => None,
 						Action::Edit { name, icon, .. } => Some(model::ChannelPatch {
 							user_limit: Patch::Absent,
 							bitrate: Patch::Absent,
@@ -3487,6 +3522,193 @@ impl Desktop {
 				| Command::CancelProfile
 				| Command::CancelSearch
 				| Command::Prefetch(_) => return,
+				Command::Stage(cmd) => {
+					use client_core::voice::{Event as VoiceEvent, StageCommand};
+					let request = cmd.request();
+					match cmd {
+						StageCommand::SelfVoiceState {
+							guild,
+							channel,
+							suppress,
+							request_to_speak,
+							..
+						} => {
+							let Some(user) = self.state.user.as_ref().map(|u| u.id) else {
+								return;
+							};
+							let call = self.state.voice.active.as_ref();
+							let existing = self
+								.state
+								.voice
+								.roster
+								.iter()
+								.find(|e| {
+									e.guild == guild
+										&& e.channel == channel
+										&& e.participant.user == user
+								})
+								.map(|e| e.participant);
+							let cur_suppressed = suppress.unwrap_or_else(|| {
+								call.map_or(existing.is_none_or(|p| p.suppressed), |c| c.suppressed)
+							});
+							let cur_rts = request_to_speak.unwrap_or_else(|| {
+								call.map_or(existing.is_some_and(|p| p.request_to_speak), |c| {
+									c.request_to_speak
+								})
+							});
+							let p = existing.unwrap_or(client_core::voice::Participant {
+								user,
+								muted: false,
+								deafened: false,
+								server_muted: false,
+								server_deafened: false,
+								video: false,
+								streaming: false,
+								suppressed: cur_suppressed,
+								request_to_speak: cur_rts,
+							});
+							let rts = if suppress.is_some() { false } else { cur_rts };
+							self.state.apply_voice(VoiceEvent::State {
+								guild: Some(guild),
+								member: None,
+								server_muted: p.server_muted,
+								server_deafened: p.server_deafened,
+								request: call.map(|c| c.request),
+								channel: Some(channel),
+								user,
+								session: None,
+								negotiation_revision: None,
+								muted: p.muted,
+								deafened: p.deafened,
+								video: p.video && !cur_suppressed && !rts,
+								streaming: p.streaming && !cur_suppressed && !rts,
+								suppressed: cur_suppressed,
+								request_to_speak: rts,
+							});
+							Event::Voice(VoiceEvent::StageActionResult {
+								request,
+								result: Ok(None),
+							})
+						}
+						StageCommand::ModerateSpeaker {
+							guild,
+							channel,
+							user,
+							suppress,
+							..
+						} => {
+							if let Some(entry) = self
+								.state
+								.voice
+								.roster
+								.iter()
+								.find(|e| {
+									e.guild == guild
+										&& e.channel == channel
+										&& e.participant.user == user
+								})
+								.cloned()
+							{
+								let p = entry.participant;
+								// Inviting a human listener (`suppress = false`) produces a
+								// pending invitation (`request_to_speak = true`) until accepted;
+								// bots become speakers immediately with no request timestamp.
+								let is_human = entry
+									.member
+									.as_ref()
+									.map(|member| member.user.kind)
+									.or_else(|| {
+										self.state
+											.members
+											.as_ref()
+											.filter(|list| list.guild == Some(guild))
+											.and_then(|list| {
+												list.slots
+													.iter()
+													.flatten()
+													.filter_map(|slot| match slot {
+														model::MemberSlot::Person(member) => {
+															Some(member)
+														}
+														_ => None,
+													})
+													.find(|member| member.user.id == user)
+													.map(|member| member.user.kind)
+											})
+									})
+									.is_none_or(|kind| kind == model::AccountKind::Human);
+								let request_to_speak = !suppress && is_human;
+								self.state.apply_voice(VoiceEvent::State {
+									guild: Some(guild),
+									member: entry.member.map(Box::new),
+									server_muted: p.server_muted,
+									server_deafened: p.server_deafened,
+									request: None,
+									channel: Some(channel),
+									user,
+									session: None,
+									negotiation_revision: None,
+									muted: p.muted,
+									deafened: p.deafened,
+									video: p.video && !suppress && !request_to_speak,
+									streaming: p.streaming && !suppress && !request_to_speak,
+									suppressed: suppress,
+									request_to_speak,
+								});
+							}
+							Event::Voice(VoiceEvent::StageActionResult {
+								request,
+								result: Ok(None),
+							})
+						}
+						StageCommand::Start {
+							guild,
+							channel,
+							topic,
+							..
+						} => {
+							self.synthetic_id += 1;
+							Event::Voice(VoiceEvent::StageActionResult {
+								request,
+								result: Ok(Some(model::StageInstance {
+									id: model::Id(self.synthetic_id),
+									guild_id: guild,
+									channel_id: channel,
+									topic,
+									privacy_level: model::STAGE_PRIVACY_GUILD_ONLY,
+								})),
+							})
+						}
+						StageCommand::UpdateTopic {
+							guild,
+							channel,
+							topic,
+							..
+						} => {
+							let id = self.state.voice.stage_instance(channel).map_or_else(
+								|| {
+									self.synthetic_id += 1;
+									model::Id(self.synthetic_id)
+								},
+								|inst| inst.id,
+							);
+							Event::Voice(VoiceEvent::StageActionResult {
+								request,
+								result: Ok(Some(model::StageInstance {
+									id,
+									guild_id: guild,
+									channel_id: channel,
+									topic,
+									privacy_level: model::STAGE_PRIVACY_GUILD_ONLY,
+								})),
+							})
+						}
+						StageCommand::End { .. } => Event::Voice(VoiceEvent::StageActionResult {
+							request,
+							result: Ok(None),
+						}),
+					}
+				}
 				Command::ThreadStarter {
 					thread,
 					parent,
@@ -3876,6 +4098,33 @@ impl Desktop {
 						.unwrap_or(Err(Failure::Protocol));
 					Event::ProfileEdited {
 						user,
+						request,
+						result,
+					}
+				}
+				Command::EditServerProfile {
+					user,
+					guild,
+					request,
+					changes,
+				} => {
+					let result = self
+						.state
+						.user
+						.as_ref()
+						.filter(|own| own.id == user && self.state.guild(guild).is_some())
+						.map(|own| {
+							ui::edit_synthetic_server_profile(
+								&mut self.demo_server_profiles,
+								own,
+								guild,
+								changes,
+							)
+						})
+						.unwrap_or(Err(Failure::Protocol));
+					Event::ServerProfileEdited {
+						user,
+						guild,
 						request,
 						result,
 					}
@@ -4441,6 +4690,11 @@ impl Desktop {
 				cache::Outcome::GifFavorites(favorites) => {
 					self.state.restore_gif_favorites(favorites);
 				}
+				cache::Outcome::Startup(startup) => {
+					if let Some(startup) = startup {
+						self.show_cached_startup(startup);
+					}
+				}
 				cache::Outcome::Drafts(drafts) => {
 					for (channel, content) in drafts {
 						if !self
@@ -4744,6 +4998,16 @@ impl Desktop {
 				self.notifications.dismiss();
 			}
 			log_session_event(&event.event);
+			if let Event::Startup(startup) = &event.event
+				&& self.state.cached_startup
+				&& self
+					.state
+					.user
+					.as_ref()
+					.is_some_and(|shown| shown.id != startup.user.id)
+			{
+				self.forget_cached_account();
+			}
 			self.state.apply(event);
 			if let Some(message) = takeover_notice {
 				self.messaging
@@ -4788,6 +5052,9 @@ impl Desktop {
 				self.queue_cache(cache::Operation::SaveDraft { channel, content });
 			}
 			if ready && self.state.auth == AuthState::Authenticated {
+				// Saved once navigation settles after READY, then periodically while connected.
+				self.startup_save_due =
+					Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
 				// The worker survives logout; each accepted account READY restores its own drafts.
 				if !self.messaging.draft_restore_pending {
 					self.messaging.draft_restore_pending =
@@ -4965,6 +5232,14 @@ impl Desktop {
 				));
 			}
 		}
+		if let Some(due) = self.startup_save_due {
+			let now = std::time::Instant::now();
+			if now >= due {
+				self.save_startup_snapshot();
+			} else {
+				ctx.request_repaint_after(due - now);
+			}
+		}
 		// Discord replaced the login token (unofficial). Restart the session with the new one,
 		// as after a sign-in, so every request uses it and it replaces the saved login.
 		if let Some(secret) = refreshed_token {
@@ -5102,7 +5377,11 @@ impl Desktop {
 	}
 	fn refresh_monitor(&mut self) -> Option<Duration> {
 		let monitor = self.window.current_monitor()?;
-		app_settings::update_window_minimum(&self.window, &monitor, &mut self.window_minimum);
+		app_settings::update_window_minimum(
+			self.window.as_ref(),
+			&monitor,
+			&mut self.window_minimum,
+		);
 		let millihertz = monitor.refresh_rate_millihertz()?;
 		(1_000..=1_000_000)
 			.contains(&millihertz)
@@ -5297,6 +5576,18 @@ impl eframe::App for Desktop {
 			diagnostics::Level::Info,
 			"exiting",
 		);
+		// The storage worker is not joined at exit, so the last navigation is written here.
+		if !self.fixture_only
+			&& self
+				.cache
+				.as_ref()
+				.is_some_and(|cache| cache.history.allows(cache.history.epoch()))
+			&& let Some(snapshot) = self.state.startup_cache()
+			&& let Ok(data) = serde_json::to_vec(&snapshot)
+			&& let Ok(mut store) = local_store::LocalStore::open_default()
+		{
+			let _ = store.save_startup(snapshot.account(), &data);
+		}
 		diagnostics::flush(std::time::Duration::from_millis(500));
 		// Later launches start a new client instead of waking this one while it shuts down.
 		self.instance.release();
@@ -5848,7 +6139,6 @@ impl eframe::App for Desktop {
 			} else if upload_allowed
 				&& can_attach
 				&& self.login.is_none()
-				&& !self.confirming_close
 				&& !self.confirming_logout
 				&& !self.messaging.has_edit_in(self.state.selected)
 				&& !self.downloads.is_active()
@@ -5936,10 +6226,7 @@ impl eframe::App for Desktop {
 			self.download_close_pending = true;
 			ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
 		}
-		if self.download_close_pending
-			&& !self.downloads.is_active()
-			&& (!self.confirming_close || self.close_approved)
-		{
+		if self.download_close_pending && !self.downloads.is_active() {
 			self.download_close_pending = false;
 			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 		}
@@ -5987,33 +6274,22 @@ impl eframe::App for Desktop {
 			self.messaging.accept_server_sticker(&ctx, scope, result);
 		}
 		self.messaging.voice_available = true;
-		if close_requested
-			&& !self.close_approved
-			&& !self.tray_window.system_close()
-			&& ((self.state.demo && self.state.has_unsent())
-				|| self
-					.state
-					.pending
-					.iter()
-					.any(|p| p.delivery != Delivery::Confirmed)
-				|| self.messaging.has_edit()
-				|| self.messaging.has_server_settings_changes()
-				|| self.state.server_settings.pending
-				|| self.state.server_admin.pending
-				|| self.uploads.has_unsent()
-				|| self.messaging.external_upload.has_unsent()
-				|| self.forgetting
-				|| self.messaging.startup_busy
-				|| self.avatar_cleanup.is_some()
-				|| self.cache_pending > 0
-				|| self.cache_clears.pending()
-				|| (!self.fixture_only && self.app_settings.state.needs_attention())
-				|| (!self.fixture_only && self.reading.needs_attention())
-				|| (!self.fixture_only && self.tray_setting.needs_attention())
-				|| self.cache_error)
-		{
-			ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-			self.confirming_close = true;
+		// Quitting never asks: drafts are saved as they are typed and unfinished uploads are
+		// dropped. Only removals that protect logged-out or deleted data hold the window open.
+		if close_requested && !self.close_approved && !self.tray_window.system_close() {
+			if self.forgetting || self.cache_clears.pending() {
+				ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+				self.close_after_cleanup = true;
+			} else {
+				self.close_approved = true;
+				self.uploads.cancel();
+			}
+		}
+		if self.close_after_cleanup && !self.forgetting && !self.cache_clears.pending() {
+			self.close_after_cleanup = false;
+			self.close_approved = true;
+			self.uploads.cancel();
+			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 		}
 		if self.login.is_some() {
 			let p = ui::design::palette(ui);
@@ -6113,7 +6389,7 @@ impl eframe::App for Desktop {
 				&mut self.messaging,
 				&self.window,
 				&ctx,
-				!self.fixture_only && !self.confirming_close && !self.confirming_logout,
+				!self.fixture_only && !self.confirming_logout,
 			) {
 				commands.push(command);
 			}
@@ -6170,6 +6446,7 @@ impl eframe::App for Desktop {
 			{
 				if player.active.is_none() {
 					player.active = Some((message.channel, message.id, attachment.clone()));
+					player.origin = ui::VideoOrigin::Attachment;
 					player.state = ui::VideoState::Loading;
 					player.seen = true;
 					player.command = Some(ui::VideoCommand::Play(attachment));
@@ -6725,7 +7002,7 @@ impl eframe::App for Desktop {
 		}
 		self.sync_account_roster();
 		self.confirm_forget_dialog(&ctx);
-		if self.confirming_close || self.confirming_logout {
+		if self.confirming_logout {
 			let public_upload_note = self
 				.messaging
 				.external_upload
@@ -6754,12 +7031,12 @@ impl eframe::App for Desktop {
 			}
 			let mut confirm = ui::dialog::Confirm::new(
 				"leave-session",
-				if self.confirming_logout && !self.end_intent.forgets() {
+				if !self.end_intent.forgets() {
 					"Leave this account?"
 				} else {
 					"Leave this session?"
 				},
-				if self.confirming_logout && !self.end_intent.forgets() {
+				if !self.end_intent.forgets() {
 					"Saved text drafts survive the switch; selected files must be reselected. This account stays in the switcher."
 				} else {
 					"Saved text drafts survive exit; selected files must be reselected. Logging out removes local account data."
@@ -6774,23 +7051,10 @@ impl eframe::App for Desktop {
 			}
 			match confirm.show(&ctx) {
 				Some(ui::dialog::Choice::Confirmed) => {
-					if self.confirming_close {
-						self.close_approved = true;
-						self.uploads.cancel();
-						if self.downloads.is_active() {
-							self.downloads.cancel();
-							self.download_close_pending = true;
-						} else {
-							ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-						}
-					} else {
-						let intent = self.end_intent;
-						self.finish_session_end(&ctx, intent);
-					}
+					let intent = self.end_intent;
+					self.finish_session_end(&ctx, intent);
 				}
 				Some(ui::dialog::Choice::Cancelled) => {
-					self.confirming_close = false;
-					self.tray_window.cancel_quit();
 					self.confirming_logout = false;
 					self.end_intent = SessionEnd::Logout;
 					self.download_close_pending = false;

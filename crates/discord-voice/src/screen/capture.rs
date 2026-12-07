@@ -33,7 +33,7 @@ pub(super) fn bounded_name(mut name: String) -> String {
 mod imp;
 
 #[cfg(target_os = "windows")]
-pub(crate) use imp::{Capture, sources};
+pub(super) use imp::{Session, sources};
 
 #[cfg(test)]
 mod tests {

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 model.workspace = true
+serde.workspace = true
 session-cache.workspace = true
 zeroize.workspace = true
 thiserror.workspace = true
@@ -26,6 +27,9 @@ wreq = { workspace = true, optional = true, features = ["prefix-symbols"] }
 default = ["transport"]
 # Browser handshake and WebSocket dialing; builds BoringSSL.
 transport = ["dep:wreq", "dep:wreq-util", "dep:tokio-tungstenite"]
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -43,6 +43,12 @@ Outside `!fast`, use the pinned toolchain and lockfile:
 Implement locally and run only the smallest useful debug command. Skip tests, packages, commits,
 and pushes. Keep changes uncommitted until confirmed. Never include unrelated work.
 
+## Localization
+
+User-facing text goes through Fluent keys in `crates/ui/locales`. Add every new key, and update
+every changed one, in all catalogs in the same change, translated rather than copied from
+English. The `i18n` test that formats every English message in every catalog enforces this.
+
 ## Tests
 
 Write few, high-signal tests. A test must plausibly catch a regression that the compiler, Clippy or
@@ -139,7 +145,8 @@ When merging upstream, maintain these intentional fork decisions:
   - X11 is removed (`eframe/x11`, `x11-dl`, `SourceId::X11Desktop`, `ximagesrc`, `window_effects/x11.rs`,
     X11 hotkey polling, `x11_idle`, X11 post-show maximize, X11 Arch runtime deps).
   - Non-KDE desktop workarounds are removed: Hyprland tray socket & `SystemClock` workaround, Niri PTS
-    probe, COSMIC `copy_first`, GNOME `wayland-csd-adwaita` / Mutter idle / `gsettings` theme fallback.
+    probe & tray IPC (`crates/platform/src/compositor/niri.rs`, `Backend::Niri`, `parks_in_reach`),
+    COSMIC `copy_first`, GNOME `wayland-csd-adwaita` / Mutter idle / `gsettings` theme fallback.
   - Non-target Linux GPU paths are removed: NVIDIA-on-Linux (`nvh264enc`, GL mixer, PCI `0x10de`,
     `crates/discord-voice/src/teardown.rs`, `skip_nvidia_decoders` in `crates/platform/src/video/gst.rs`),
     AMD PCI ID (`0x1002`), and legacy `vaapih264enc`.
@@ -234,6 +241,12 @@ When merging upstream, maintain these intentional fork decisions:
 - **No Restart Serein action or shortcut:** Keep `platform::tray::Event::Restart`, tray
   `"Restart Serein"`, `Ctrl+R` app restart, `restart_on_exit`, and `single_instance` restart
   hand-off removed.
+- **No native proxy routing, DPI bypass, WARP, or auto-probe:** Keep
+  `apps/desktop/src/{network,proxy_auth}.rs`, `crates/client-core/src/network_bypass.rs`,
+  `crates/model/src/network_bypass.rs`, `crates/platform/src/proxy_credentials.rs`,
+  `crates/ui/src/proxy_auth.rs`, `Page::Network`, `AppPreferences::network_bypass`, and
+  `RoutedClient` / `ProxyState` transport hooks removed; keep only the 4-line `wss://` +
+  trailing `/` endpoint normalization in `crates/discord-voice/src/transport.rs`.
 - **Merge-conflict hygiene (do NOT modify):** Leave the remaining `vendor/` crates (`vendor/egui/`,
   `vendor/hpke-rs/`, `vendor/smithay-clipboard/`), unused keys in `crates/ui/locales/*/main.ftl`, and
   `assets/licenses/dependencies/` untouched so upstream dependency and i18n bumps merge without
