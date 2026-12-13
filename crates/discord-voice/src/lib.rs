@@ -36,8 +36,12 @@ pub type Frame = [f32; 960];
 #[derive(Clone, Copy)]
 pub struct Controls {
 	pub muted: bool,
-	/// Local indicator threshold; independent of received participants.
+	/// Speaking detection threshold for the local ring and the outgoing notification;
+	/// independent of received participants.
 	pub activity_threshold_db: i16,
+	/// Held Push to Talk: an unmuted microphone announces speaking while its frames keep
+	/// arriving, even in silence, as the official client does while the key is held.
+	pub push_to_talk: bool,
 	pub deafened: bool,
 	/// Session-only playback percentages (0–200); zero user IDs are unused.
 	pub user_volumes: [(u64, u16); 64],
@@ -55,6 +59,7 @@ impl Default for Controls {
 		Self {
 			muted: false,
 			activity_threshold_db: -45,
+			push_to_talk: false,
 			deafened: false,
 			user_volumes: [(0, 100); 64],
 			stream_volume: 100,

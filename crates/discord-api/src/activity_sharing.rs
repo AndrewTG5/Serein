@@ -74,6 +74,7 @@ impl DiscordApi {
 		if existing.status == presence.status
 			&& existing.custom_status == presence.custom_status
 			&& existing.expires_at_ms == presence.expires_at_ms
+			&& existing.status_expires_at_ms == presence.status_expires_at_ms
 		{
 			return Ok(());
 		}
@@ -93,7 +94,9 @@ impl DiscordApi {
 		let confirmed = activity_sharing::account_presence(&saved).map_err(|_| {
 			Failure::ProtocolAt("Discord status was not confirmed; refresh before retrying")
 		})?;
-		if confirmed.status != presence.status || confirmed.custom_status != presence.custom_status
+		if confirmed.status != presence.status
+			|| confirmed.custom_status != presence.custom_status
+			|| confirmed.status_expires_at_ms != presence.status_expires_at_ms
 		{
 			return Err(Failure::ProtocolAt(
 				"Discord status was not confirmed; refresh before retrying",
@@ -193,12 +196,14 @@ mod tests {
 				status: model::PresenceStatus::Online,
 				custom_status: String::new(),
 				expires_at_ms: None,
+				status_expires_at_ms: None,
 			};
 			assert!(api.set_account_presence(&target).await.is_err());
 			let confirmed = model::OwnPresence {
 				status: model::PresenceStatus::Idle,
 				custom_status: String::new(),
 				expires_at_ms: None,
+				status_expires_at_ms: None,
 			};
 			assert!(api.set_account_presence(&confirmed).await.is_err());
 			server.await.unwrap();

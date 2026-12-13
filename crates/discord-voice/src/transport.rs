@@ -1,5 +1,6 @@
 use crate::{
 	Controls, Frame, Status,
+	activity::{Announcement, Speaking},
 	crypto::{Dave, Encryption, Identity, MAX_PACKET, MAX_SIGNAL, MODE},
 	diagnostics::{Signal, Video},
 	video_codec::Codec,
@@ -472,8 +473,7 @@ async fn run_inner(
 	let mut resuming = false;
 	let mut resume_attempts = 0u8;
 	let mut heard = false;
-	let mut speaking = false;
-	let mut silence = 0u8;
+	let mut speaking = Speaking::default();
 	// Capture stays mono. The default follows the channel bitrate with VBR and in-band FEC,
 	// as Discord's client does; Maximum sends dual-mono stereo at 510 kb/s CBR (1,275-byte
 	// 20 ms packets, about 528 kb/s on the wire with RTP/DAVE/transport overhead).
@@ -639,9 +639,15 @@ async fn run_inner(
 						   crate::activity::hold_at(latest.as_ref().map_or(0.0, |frame| frame.iter().filter(|s| s.is_finite()).map(|s| s*s).sum()),local_activity,control.activity_threshold_db)
 					   } else {0};
 					   let active=enabled && !control.muted && !control.deafened && latest.is_some();
-					   if active && !speaking {json_send(&mut ws,json!({"op":5,"d":{"speaking":1,"delay":0,"ssrc":ssrc}})).await?;speaking=true;}
-					   if !active && speaking && silence==0 {silence=5;}
-					   if enabled && (active || silence>0) {
+					   // Other participants keep the last speaking notification, so it follows detected
+					   // activity or held Push to Talk, not the presence of frames: an open microphone or
+					   // the gate's release margin keeps frames coming in silence.
+					   match speaking.tick(active,local_activity,control.push_to_talk) {
+						   Some(Announcement::Start) => json_send(&mut ws,json!({"op":5,"d":{"speaking":1,"delay":0,"ssrc":ssrc}})).await?,
+						   Some(Announcement::Stop) => json_send(&mut ws,json!({"op":5,"d":{"speaking":0,"delay":0,"ssrc":ssrc}})).await?,
+						   None => {}
+					   }
+					   if enabled && (active || speaking.tail()) {
 						   let start = metrics.start();
 						   let data=if active {
 							   let frame=latest.unwrap();
@@ -653,14 +659,13 @@ async fn run_inner(
 							   soft_clip.apply(&mut stereo);
 							   let length=encoder.encode_float(&stereo,&mut encoded).map_err(|_|"Opus encoding failed")?;
 							   dave.session.encrypt_opus(&encoded[..length]).map_err(|_|"DAVE audio encryption failed")?.into_owned()
-						   } else {silence-=1;davey::OPUS_SILENCE_PACKET.to_vec()};
+						   } else {davey::OPUS_SILENCE_PACKET.to_vec()};
 						   let mut header=[0;12];header[0]=0x80;header[1]=120;header[2..4].copy_from_slice(&sequence.to_be_bytes());header[4..8].copy_from_slice(&timestamp.to_be_bytes());header[8..12].copy_from_slice(&ssrc.to_be_bytes());
 						   let wire=encryption.as_mut().ok_or("Missing voice transport key")?.seal(&header,&data)?;
 						   metrics.finish(crate::diagnostics::Stage::Encode, start);
 						   if let Some(socket)=&udp {udp_failures.send(socket,&wire,"Voice UDP send failed")?;}
 						   sequence=sequence.wrapping_add(1);
-						   if !active && silence==0 {json_send(&mut ws,json!({"op":5,"d":{"speaking":0,"delay":0,"ssrc":ssrc}})).await?;speaking=false;}
-						   if active {silence=0;}
+						   if speaking.sent(active) {json_send(&mut ws,json!({"op":5,"d":{"speaking":0,"delay":0,"ssrc":ssrc}})).await?;}
 					   }
 					   timestamp=timestamp.wrapping_add(960);
 					   let mut drops = 0;
@@ -716,7 +721,7 @@ async fn run_inner(
 						   let Some(decoder)=&decoder else{continue;};
 						   if !dave.ready {metrics.video(Video::NotReady,1);continue;}
 						   if receivers.has_source(rtp.ssrc) {receive_reports.receive(rtp.ssrc,rtp.sequence,rtp.timestamp,Instant::now().into_std());}
-						   let first=receivers.push(rtp.ssrc,rtp.sequence,rtp.timestamp,rtp.marker,&rtp.payload);
+						   let first=receivers.push_timed(rtp.ssrc,rtp.sequence,rtp.timestamp,rtp.marker,rtp.rotation,&rtp.payload);
 						   receive_video(&mut receivers,decoder,&mut dave,&mut metrics,first)?;
 						   continue;
 					   }
@@ -858,7 +863,7 @@ async fn run_inner(
 								   9=>{
 									   if !resuming{return Err("Unexpected voice resumption");}
 									   json_send(&mut ws,json!({"op":5,"d":{"speaking":0,"delay":0,"ssrc":ssrc}})).await?;
-									   speaking=false;silence=0;
+									   speaking=Speaking::default();
 									   resuming=false;
 								   },
 								   12=>{
@@ -1043,16 +1048,18 @@ fn decrypt_video(
 	receivers: &mut Receivers,
 	dave: &mut Dave,
 	metrics: &mut crate::diagnostics::Metrics,
-	user: u64,
-	codec: Codec,
-	frame: Vec<u8>,
+	received: &crate::video_receive::Received,
 ) -> Option<Encoded> {
+	let (user, codec) = (received.user, received.codec);
 	if !dave.contains(user) {
 		metrics.video(Video::NotReady, 1);
 		return None;
 	}
 	let start = metrics.start();
-	let Ok(data) = dave.session.decrypt(user, davey::MediaType::VIDEO, &frame) else {
+	let Ok(data) = dave
+		.session
+		.decrypt(user, davey::MediaType::VIDEO, &received.data)
+	else {
 		receivers.require_keyframe(user);
 		metrics.video(Video::DecryptFailed, 1);
 		return None;
@@ -1084,6 +1091,7 @@ fn decrypt_video(
 		user,
 		data,
 		keyframe,
+		rotation: received.rotation,
 	})
 }
 
@@ -1093,10 +1101,11 @@ fn receive_video(
 	decoder: &DecoderQueue,
 	dave: &mut Dave,
 	metrics: &mut crate::diagnostics::Metrics,
-	mut first: Option<(u64, Vec<u8>)>,
+	mut first: Option<crate::video_receive::Received>,
 ) -> Result<(), &'static str> {
-	while let Some((user, frame)) = first.take().or_else(|| receivers.pop()) {
-		let Some(frame) = decrypt_video(receivers, dave, metrics, user, Codec::H264, frame) else {
+	while let Some(received) = first.take().or_else(|| receivers.pop_timed()) {
+		let user = received.user;
+		let Some(frame) = decrypt_video(receivers, dave, metrics, &received) else {
 			continue;
 		};
 		if !offer(decoder, frame)? {
@@ -1116,14 +1125,7 @@ fn receive_stream_video(
 	mut first: Option<crate::video_receive::Received>,
 ) {
 	while let Some(received) = first.take().or_else(|| receivers.pop_timed()) {
-		let Some(frame) = decrypt_video(
-			receivers,
-			dave,
-			metrics,
-			received.user,
-			received.codec,
-			received.data,
-		) else {
+		let Some(frame) = decrypt_video(receivers, dave, metrics, &received) else {
 			continue;
 		};
 		let timed = crate::video_playout::Timed {
@@ -1790,7 +1792,7 @@ async fn run_stream_inner(
 				let Some((rtp,changed))=stream_video_packet(&mut receivers,&mut metrics,hevc,av1,rtp) else{continue;};
 				if let Some(user)=changed {playout.remove(user);if let Some(decoder)=decoder.as_ref(){remove_decoder(decoder,user);}}
 				if video.is_none() && receivers.has_source(rtp.ssrc) {receive_reports.receive(rtp.ssrc,rtp.sequence,rtp.timestamp,Instant::now().into_std());}
-				let first=receivers.push_timed(rtp.ssrc,rtp.sequence,rtp.timestamp,rtp.marker,&rtp.payload);
+				let first=receivers.push_timed(rtp.ssrc,rtp.sequence,rtp.timestamp,rtp.marker,rtp.rotation,&rtp.payload);
 				receive_stream_video(&mut receivers,&mut playout,&mut sync,&mut dave,&mut metrics,first);
 			},
 			event=ws.next()=>{
@@ -1953,6 +1955,7 @@ mod tests {
 			marker,
 			timestamp: 900,
 			transport_sequence: None,
+			rotation: None,
 			payload: payload.to_vec(),
 		};
 		let mut push = |receivers: &mut Receivers, rtp, hevc| {
@@ -1962,6 +1965,7 @@ mod tests {
 					rtp.sequence,
 					rtp.timestamp,
 					rtp.marker,
+					rtp.rotation,
 					&rtp.payload,
 				);
 				(changed, frame)
@@ -1978,12 +1982,10 @@ mod tests {
 			.1
 			.is_none()
 		);
-		let (changed, frame) = push(
-			&mut receivers,
-			packet(103, 700, 100, true, &[38, 1, 7]),
-			true,
-		)
-		.unwrap();
+		// The first HEVC picture carries a turn; untagged pictures after a codec switch keep it.
+		let mut turned = packet(103, 700, 100, true, &[38, 1, 7]);
+		turned.rotation = Some(90);
+		let (changed, frame) = push(&mut receivers, turned, true).unwrap();
 		let frame = frame.unwrap();
 		assert_eq!(
 			(changed, frame.codec, frame.user, frame.data),
@@ -2004,7 +2006,11 @@ mod tests {
 			true,
 		)
 		.unwrap();
-		assert_eq!((changed, frame.unwrap().codec), (Some(7), Codec::H264));
+		let frame = frame.unwrap();
+		assert_eq!(
+			(changed, frame.codec, frame.rotation),
+			(Some(7), Codec::H264, 90)
+		);
 		let frame = push(
 			&mut receivers,
 			packet(101, 800, 11, true, &[124, 0x45, 2]),
@@ -2214,7 +2220,7 @@ mod tests {
 		assert_eq!(changed, None);
 		let (ssrc, seq) = (rtp.ssrc, rtp.sequence);
 		let received = receivers
-			.push_timed(ssrc, seq, rtp.timestamp, false, &rtp.payload)
+			.push_timed(ssrc, seq, rtp.timestamp, false, None, &rtp.payload)
 			.unwrap();
 		assert_eq!(received.codec, Codec::H265);
 		assert_eq!(received.data, encrypted);
@@ -2288,6 +2294,7 @@ mod tests {
 						rtp.sequence,
 						rtp.timestamp,
 						rtp.marker,
+						None,
 						&rtp.payload
 					)
 					.is_none()
@@ -2310,6 +2317,7 @@ mod tests {
 				rtp.sequence,
 				rtp.timestamp,
 				rtp.marker,
+				None,
 				&rtp.payload,
 			)
 			.unwrap();
@@ -3048,7 +3056,9 @@ mod tests {
 				.await
 				.unwrap();
 			}
-			// Fence the SSRC announcements before UDP can race ahead of signaling.
+			// Fence the SSRC announcements before UDP can race ahead of signaling. Speaking
+			// notifications are collected from here on.
+			let mut notifications = Vec::new();
 			ws.send(Message::Ping(b"announced".to_vec().into()))
 				.await
 				.unwrap();
@@ -3065,6 +3075,7 @@ mod tests {
 							.unwrap();
 						} else {
 							assert_eq!(event["op"], 5);
+							notifications.push(event["d"]["speaking"].as_u64().unwrap());
 						}
 					}
 					_ => panic!("unexpected test client frame before SSRC acknowledgement"),
@@ -3116,6 +3127,33 @@ mod tests {
 				let packet = transport.seal(&header, &encrypted).unwrap();
 				udp.send_to(&packet, client).await.unwrap();
 			}
+			// Capture turns silent above while its frames keep coming, like an open
+			// microphone: the notification set by the voiced frames must clear without
+			// frames stopping.
+			timeout(Duration::from_secs(10), async {
+				while !notifications.ends_with(&[1, 0]) {
+					match ws.next().await.unwrap().unwrap() {
+						Message::Text(text) => {
+							let event: Value = serde_json::from_str(&text).unwrap();
+							if event["op"] == 3 {
+								ws.send(Message::Text(
+									json!({"op":6,"d":{"t":event["d"]["t"]}}).to_string().into(),
+								))
+								.await
+								.unwrap();
+							} else {
+								assert_eq!(event["op"], 5);
+								notifications.push(event["d"]["speaking"].as_u64().unwrap());
+							}
+						}
+						other => panic!(
+							"unexpected test client frame while capture is silent: {other:?}"
+						),
+					}
+				}
+			})
+			.await
+			.expect("speaking was not cleared while the open microphone stayed silent");
 			// Resume only after the client has actually played the initial remote audio.
 			heard_rx.await.unwrap();
 			if guild {
@@ -3221,6 +3259,7 @@ mod tests {
 				status_rx.recv().await.unwrap(),
 				Status::Discovering
 			));
+
 			assert!(matches!(
 				status_rx.recv().await.unwrap(),
 				Status::TransportReady
@@ -3266,11 +3305,17 @@ mod tests {
 						captured = true;
 					},
 					_ = capture_tick.tick(), if ready > 0 => {
-						// Model a bounded continuous microphone, not one frame discarded by a stall.
-						if !captured {
-							match capture_tx.try_send(std::array::from_fn(|i| (i as f32 * 0.06).sin() * 0.3)) {
+						// A bounded continuous microphone whose frames arrive in pairs, so no
+						// scheduling gap stops them: voiced until the first packet is captured,
+						// then silent, like an open microphone.
+						let voiced = std::array::from_fn(|i| (i as f32 * 0.06).sin() * 0.3);
+						for _ in 0..2 {
+							let frame = if captured { [0.0; 960] } else { voiced };
+							match capture_tx.try_send(frame) {
 								Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
-								Err(std::sync::mpsc::TrySendError::Disconnected(_)) => panic!("test capture stopped before peer receipt"),
+								Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+									panic!("test capture stopped before peer receipt")
+								}
 							}
 						}
 						if ready == 2 {
@@ -3278,7 +3323,11 @@ mod tests {
 						}
 					}
 				}
-				if ready == 2 && heard && captured && let Some(pcm) = resumed_pcm.take() {
+				if ready == 2
+					&& heard
+					&& captured
+					&& let Some(pcm) = resumed_pcm.take()
+				{
 					assert_eq!(waiting, guild);
 					break pcm;
 				}
@@ -3287,8 +3336,29 @@ mod tests {
 		.await
 		.unwrap();
 		assert!(pcm.samples.iter().any(|s| s.abs() > 0.01));
-		assert!(matches!(latency_rx.try_recv(), Ok(Some(_))));
-		assert!(latency_rx.try_iter().any(|sample| sample.is_none()));
+		// Latency samples ride heartbeat ACKs, which the audio exchange does
+		// not synchronize with, so both expected samples may still be in
+		// flight when the exchange completes above. Collect them with a
+		// bounded wait instead of assuming they already arrived.
+		let mut saw_sample = false;
+		let mut saw_reset = false;
+		let latency_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+		while !(saw_sample && saw_reset) {
+			match latency_rx.try_recv() {
+				Ok(Some(_)) => saw_sample = true,
+				Ok(None) => saw_reset = true,
+				Err(std::sync::mpsc::TryRecvError::Empty) => {
+					assert!(
+						tokio::time::Instant::now() < latency_deadline,
+						"no complete latency pair within 10 s (sample={saw_sample}, reset={saw_reset})"
+					);
+					tokio::time::sleep(Duration::from_millis(10)).await;
+				}
+				Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+			}
+		}
+		assert!(saw_sample, "expected a latency sample from heartbeat ACKs");
+		assert!(saw_reset, "expected the resume latency reset");
 		if guild {
 			done_tx.send(()).unwrap();
 			assert_eq!(

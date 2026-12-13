@@ -116,6 +116,16 @@ impl eframe::App for Preview {
 						result: Ok(settings),
 					}
 				}
+				client_core::Command::GuildTagProfile { guild, request } => {
+					client_core::Event::GuildTagProfile {
+						guild,
+						request,
+						result: Ok(Box::new(test_support::guild_tag_profile(
+							guild,
+							self.state.guild(guild),
+						))),
+					}
+				}
 				client_core::Command::ServerAdmin {
 					guild,
 					request,
@@ -868,6 +878,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			| "slash-command-search"
 			| "slash-command-options"
 			| "profile-card"
+			| "guild-tag"
 			| "stage-channel"
 			| "collectibles"
 			| "member-tags"
@@ -1453,7 +1464,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 				} else {
 					messaging.preview_profile_popout(user);
 				}
-			} else if page == "profile-card" {
+			} else if page == "profile-card" || page == "guild-tag" {
 				state.demo = false;
 				state.gateway_connected = true;
 				state.selected = Some(model::Id(20));
@@ -1535,7 +1546,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 					});
 					state.clear_profile();
 				}
-				messaging.preview_profile(user);
+				if page == "guild-tag" {
+					let tag = model::ClanTag {
+						guild: model::Id(10),
+						tag: "SRN".into(),
+						badge: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+					};
+					state.auth = client_core::auth::AuthState::Authenticated;
+					messaging.preview_guild_tag(
+						user,
+						tag,
+						egui::Rect::from_min_size(egui::pos2(770.0, 315.0), egui::vec2(52.0, 22.0)),
+					);
+				} else {
+					messaging.preview_profile(user);
+				}
 			} else if page.starts_with("server") && page != "server-profile" {
 				server_settings_demo::open(&mut state, &mut messaging);
 				if page == "server-engagement" {
@@ -1599,7 +1624,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 					(ui::design::Level::Success, "Note saved"),
 					(
 						ui::design::Level::Warning,
-						"Attachments must total at most 500 MB; account limits may be lower",
+						"Attachments must total at most 1 GB; account limits may be lower",
 					),
 					(
 						ui::design::Level::Error,

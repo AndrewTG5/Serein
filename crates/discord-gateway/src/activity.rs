@@ -118,6 +118,7 @@ mod tests {
 			status: PresenceStatus::Idle,
 			custom_status: "Taking a break".into(),
 			expires_at_ms: None,
+			status_expires_at_ms: None,
 		};
 		pending.update_presence(&own).unwrap();
 		let first = packet(pending.packet(now).unwrap());

@@ -219,6 +219,9 @@ pub struct AttachmentPaste {
 	pub target: egui::Id,
 	pub text: Option<String>,
 	pub image: Option<std::sync::Arc<egui::ColorImage>>,
+	/// `text` is the primary selection from a middle-click, so the system clipboard, which
+	/// holds something else, is not read.
+	pub selection: bool,
 }
 /// A pasted image is held decoded while it is encoded, so pixels bound its memory rather than
 /// its file size: 64 MiB for each RGBA copy, the composer thumbnail's decode budget, which
@@ -634,6 +637,7 @@ pub struct MessagingUi {
 	composer_edit: Option<(Id, Id)>,
 	edit_sent: Option<SubmittedEdit>,
 	deleting: Option<(Id, Id)>,
+	clearing_embeds: Option<(Id, Id)>,
 	ime_active: bool,
 	/// The composer's widget id this frame while it holds focus and could take Escape; the
 	/// one field that may hold focus when Escape returns to the present.
@@ -906,6 +910,7 @@ impl Default for MessagingUi {
 			composer_edit: None,
 			edit_sent: None,
 			deleting: None,
+			clearing_embeds: None,
 			ime_active: false,
 			composer_escape_frame: None,
 			focus_prev_frame: None,
@@ -1063,10 +1068,11 @@ impl MessagingUi {
 	}
 
 	/// Feed the frame's middle button before `show`. Never fed means never pressed.
-	/// A bound middle button does not also start autoscroll.
+	/// A bound middle button, or autoscroll turned off for paste, cancels any active
+	/// drive instead of stranding it latched with no press left to stop it.
 	pub fn middle_button(&mut self, middle: scroll::Middle) {
-		if self.button_claimed(egui::PointerButton::Middle) {
-			self.scroll.middle(scroll::Middle::default());
+		if self.button_claimed(egui::PointerButton::Middle) || self.middle_click_pastes() {
+			self.scroll.cancel();
 		} else {
 			self.scroll.middle(middle);
 		}
@@ -1114,20 +1120,17 @@ impl MessagingUi {
 		})
 	}
 
-	/// Whether egui must see mouse 3–5: one is bound, or a binding is being recorded.
-	/// Otherwise the host strips them for autoscroll and history navigation.
-	pub fn wants_mouse_buttons(&self) -> bool {
-		[
-			egui::PointerButton::Middle,
-			egui::PointerButton::Extra1,
-			egui::PointerButton::Extra2,
-		]
-		.into_iter()
-		.any(|button| self.button_claimed(button))
+	/// Middle-click pastes the primary selection into text fields instead of autoscrolling.
+	pub fn middle_click_pastes(&self) -> bool {
+		// A binding on the middle button runs its action without also pasting into the draft.
+		!self.reading_preferences.middle_click_autoscroll
+			&& !self.button_claimed(egui::PointerButton::Middle)
 	}
 
-	/// Whether a binding claims `button`, or a capture may, instead of its built-in role.
-	fn button_claimed(&self, button: egui::PointerButton) -> bool {
+	/// Whether a binding claims `button`, or a capture may, instead of its built-in role. egui
+	/// sees presses of mouse 3–5 only then; otherwise the host strips them for autoscroll and
+	/// history navigation.
+	pub fn button_claimed(&self, button: egui::PointerButton) -> bool {
 		self.keybind_capture.is_some()
 			|| model::KeybindAction::ALL.into_iter().any(|action| {
 				self.keybinds
@@ -1136,9 +1139,11 @@ impl MessagingUi {
 			})
 	}
 
-	/// Returns focused-window mute/deafen presses.
+	/// Returns focused-window mute/deafen presses. While a text field has focus only chords
+	/// that cannot type text fire, so the default Ctrl+Shift+M still mutes.
 	pub fn voice_toggle_pressed(&self, ctx: &egui::Context) -> u8 {
-		if !ctx.input(|input| input.raw.focused) {
+		// A row recording a shortcut reads this frame's keys after this runs, so leave them to it.
+		if self.keybind_capture.is_some() || !ctx.input(|input| input.raw.focused) {
 			return 0;
 		}
 		let wants_keyboard = ctx.egui_wants_keyboard_input();
@@ -1148,7 +1153,7 @@ impl MessagingUi {
 				.keybinds
 				.chords(model::KeybindAction::ToggleMute)
 				.any(|chord| {
-					(!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
+					(!wants_keyboard || crate::keybinds::works_while_typing(chord))
 						&& crate::keybinds::pressed(input, chord)
 				}) {
 				toggles |= 1;
@@ -1157,7 +1162,7 @@ impl MessagingUi {
 				.keybinds
 				.chords(model::KeybindAction::ToggleDeafen)
 				.any(|chord| {
-					(!wants_keyboard || model::keybinds::is_mouse_button(&chord.key))
+					(!wants_keyboard || crate::keybinds::works_while_typing(chord))
 						&& crate::keybinds::pressed(input, chord)
 				}) {
 				toggles |= 2;
@@ -1267,6 +1272,17 @@ impl MessagingUi {
 	#[cfg(any(test, feature = "demo"))]
 	pub fn preview_full_profile(&mut self, user: model::User) {
 		self.profile.open_full(user);
+	}
+	/// Fixture-only entry point: opens a profile card and its anchored server tag info popout.
+	#[cfg(any(test, feature = "demo"))]
+	pub fn preview_guild_tag(
+		&mut self,
+		user: model::User,
+		tag: model::ClanTag,
+		anchor: egui::Rect,
+	) {
+		self.profile.command_open(user);
+		self.profile.preview_guild_tag(tag, anchor);
 	}
 	/// Fixture-only entry point: opens the emoji popout as if the composer button was clicked.
 	/// Fixture-only entry point: stage a synthetic attachment as if it had been selected.
@@ -1626,6 +1642,7 @@ impl MessagingUi {
 				target,
 				text: None,
 				image: None,
+				selection: false,
 			};
 			let mut requested = false;
 			ctx.input_mut(|input| {
@@ -1673,29 +1690,35 @@ impl MessagingUi {
 				self.paste_key_handled = false;
 			}
 			if requested {
-				if request
-					.text
-					.as_ref()
-					.is_some_and(|text| text.len() > MAX_DRAFT_BYTES)
-				{
-					state.status = "Pasted text exceeds the draft limit";
-				} else if request
-					.image
-					.as_ref()
-					.is_some_and(|image| image.pixels().len() > MAX_PASTE_PIXELS)
-				{
-					// A toast, like the clipboard worker's own rejections: the status line is
-					// easy to miss, so an oversized paste looked like nothing happened.
-					self.toasts
-						.push(design::Level::Error, PASTE_PIXELS_EXCEEDED);
-				} else {
-					self.attachment_paste_requested = Some(request);
-					self.upload_busy = true;
-				}
+				self.request_paste(state, request);
 			}
 		}
 		if paste_key_released {
 			self.paste_key_handled = false;
+		}
+	}
+
+	/// Hands a paste to the host, which attaches text that does not fit one message, or refuses
+	/// one over the draft or pixel bound.
+	fn request_paste(&mut self, state: &mut State, request: AttachmentPaste) {
+		if request
+			.text
+			.as_ref()
+			.is_some_and(|text| text.len() > MAX_DRAFT_BYTES)
+		{
+			state.status = "Pasted text exceeds the draft limit";
+		} else if request
+			.image
+			.as_ref()
+			.is_some_and(|image| image.pixels().len() > MAX_PASTE_PIXELS)
+		{
+			// A toast, like the clipboard worker's own rejections: the status line is
+			// easy to miss, so an oversized paste looked like nothing happened.
+			self.toasts
+				.push(design::Level::Error, PASTE_PIXELS_EXCEEDED);
+		} else {
+			self.attachment_paste_requested = Some(request);
+			self.upload_busy = true;
 		}
 	}
 
@@ -2559,6 +2582,7 @@ impl MessagingUi {
 									})
 									.flatten();
 								let text_color = if online { colors.text } else { colors.muted };
+								let mut tag_clicked = false;
 								let mut show_name = |ui: &mut egui::Ui| {
 									ui.allocate_ui_with_layout(
 										egui::vec2(
@@ -2601,12 +2625,15 @@ impl MessagingUi {
 												},
 											);
 											if let Some(tag) = server_tag {
-												profiles::server_tag(
+												let tag_resp = profiles::server_tag(
 													ui,
 													tag,
 													&mut self.avatars,
 													state.demo,
 												);
+												if self.profile.guild_tag_click(&tag_resp, tag) {
+													tag_clicked = true;
+												}
 											}
 										},
 									);
@@ -2670,7 +2697,7 @@ impl MessagingUi {
 									// open composer instead of opening their profile.
 									self.pending_mention = Some(member.user.id);
 									ui.ctx().request_repaint();
-								} else {
+								} else if !tag_clicked {
 									self.profile.person_click(
 										ui,
 										&response,
@@ -2795,7 +2822,10 @@ impl MessagingUi {
 			.show(ui, |ui| {
 				let rect = ui.max_rect();
 				backdrop = Some((
-					ui.painter().add(egui::Shape::Noop),
+					(
+						ui.painter().add(egui::Shape::Noop),
+						ui.painter().add(egui::Shape::Noop),
+					),
 					rect.expand2(egui::vec2(16.0, 0.0)),
 				));
 				ui.horizontal_centered(|ui| {
@@ -2956,7 +2986,7 @@ impl MessagingUi {
 			});
 		if self.banner_rows > 0
 			&& let Some(art) = art
-			&& let Some((under_name, header)) = backdrop
+			&& let Some(((under_name, under_shade), header)) = backdrop
 			&& let Some((list, offset)) = self.channel_list_view
 		{
 			let top = list.top() - offset;
@@ -2980,8 +3010,8 @@ impl MessagingUi {
 					let fade = 1.0 - bar(offset.max(0.0));
 					let seen = header.intersect(frame);
 					if fade > 0.0 && seen.is_positive() {
-						// One mesh carries the image, its shade and the rounded corner of the
-						// surface the lists sit on, which a plain image would square off.
+						// The image mesh keeps the rounded corner of the surface the lists
+						// sit on; the shade is a separate layer so transparent texels are covered too.
 						let radius = 8.0f32.min(seen.height());
 						const STEPS: usize = 8;
 						let mut outline = Vec::with_capacity(STEPS + 4);
@@ -2994,30 +3024,42 @@ impl MessagingUi {
 						}
 						outline.extend([seen.right_top(), seen.right_bottom(), seen.left_bottom()]);
 						let mut mesh = egui::Mesh::with_texture(texture.id());
+						let mut scrim = egui::Mesh::default();
+						let level = (255.0 * fade) as u8;
 						for pos in std::iter::once(seen.center()).chain(outline) {
 							let at = (pos - frame.min) / frame.size();
 							let shade = 150.0 / 255.0
 								* fade
 								* (1.0 - (pos.y - header.top()) / header.height()).clamp(0.0, 1.0);
-							let level = (255.0 * fade * (1.0 - shade)) as u8;
 							mesh.vertices.push(egui::epaint::Vertex {
 								pos,
 								uv: uv.min + at * uv.size(),
 								color: egui::Color32::from_rgba_premultiplied(
-									level,
-									level,
-									level,
-									(255.0 * fade) as u8,
+									level, level, level, level,
+								),
+							});
+							scrim.vertices.push(egui::epaint::Vertex {
+								pos,
+								uv: egui::Pos2::ZERO,
+								color: egui::Color32::from_rgba_premultiplied(
+									0,
+									0,
+									0,
+									(shade * 255.0) as u8,
 								),
 							});
 						}
 						let rim = mesh.vertices.len() as u32 - 1;
 						for point in 1..=rim {
 							mesh.add_triangle(0, point, point % rim + 1);
+							scrim.add_triangle(0, point, point % rim + 1);
 						}
 						ui.painter()
 							.with_clip_rect(header)
 							.set(under_name, egui::Shape::mesh(mesh));
+						ui.painter()
+							.with_clip_rect(header)
+							.set(under_shade, egui::Shape::mesh(scrim));
 					}
 				}
 				Err(_) => listed.set(
@@ -4150,7 +4192,7 @@ impl MessagingUi {
 					ui.add_space(6.0);
 					ui.label(
 						egui::RichText::new(crate::i18n::translate_if_key(if available {
-							"lib-ime-updates-text-up-to-10-files-500-mb-max-account-limit-applies"
+							"lib-ime-updates-text-up-to-10-files-1-gb-max-account-limit-applies"
 						} else {
 							"lib-ime-updates-text-return-to-an-available-conversation-after-the-current-operation-finishes"
 						}))
@@ -4619,7 +4661,17 @@ impl MessagingUi {
                             .on_hover_text(crate::i18n::translate("lib-ime-updates-text-choose-drop-or-paste-files-ctrl-cmd-option-v-up")))
                     };
                     if let Some(attach) = attach {
-                        egui::Popup::menu(&attach)
+                        let double_upload = can_attach && attach.double_clicked();
+                        if double_upload {
+                            self.attach_requested = true;
+                        }
+                        let menu = if double_upload {
+                            egui::Popup::menu(&attach)
+                                .open_memory(Some(egui::SetOpenCommand::Bool(false)))
+                        } else {
+                            egui::Popup::menu(&attach)
+                        };
+                        menu
                             .id(attach.id.with(("composer-add", state.generation, channel)))
                             .show(|ui| {
                                 ui.set_min_width(200.0);
@@ -4839,6 +4891,21 @@ impl MessagingUi {
                             } else {
                                 state.status = "Formatting will not fit. Shorten this message or free draft space.";
                             }
+                        }
+                        // The text edit would cut a middle-click paste at the limit without a word,
+                        // so text that can be attached goes the Ctrl+V way, as `message.txt`.
+                        // Elsewhere the edit keeps it, normalized, where the click landed.
+                        // Pasting is never allowed while editing, so the limit has the prefix room.
+                        if paste_allowed
+                            && let Some(text) = composer_text::take_oversized_middle_paste(
+                                ctx,
+                                composer_id,
+                                draft,
+                                max_content + model::message_options::PREFIX_ALLOWANCE,
+                                can_attach && state.freshness != Freshness::Unavailable,
+                            )
+                        {
+                            self.request_paste(state, AttachmentPaste { target: composer_id, text: Some(text), image: None, selection: true });
                         }
                         let rich_layout = &mut self.composer_layout;
                         if !self.ime_active
@@ -5511,6 +5578,9 @@ impl MessagingUi {
 					commands.push(command);
 				}
 			}
+			profiles::Action::GuildTag { tag, anchor } => {
+				self.profile.open_guild_tag(tag, anchor);
+			}
 			profiles::Action::SendMessage { user, content } => {
 				self.open_user_direct(state, user, user_direct::Intent::Send(content), commands);
 			}
@@ -5593,6 +5663,7 @@ impl MessagingUi {
 	pub fn show(&mut self, ui: &mut egui::Ui, state: &mut State) -> Vec<Command> {
 		self.avatars.sync_pass(ui.ctx().cumulative_pass_nr());
 		let commands = self.show_frame(ui, state);
+		self.end_unseen_keybind_capture();
 		self.end_frame_snapshot(ui.ctx());
 		commands
 	}
@@ -5634,6 +5705,7 @@ impl MessagingUi {
 			self.timeline.download.gif_favorites_revision = state.gifs.favorites_revision;
 		}
 		crate::scroll::apply_preferences(ui.ctx(), self.reading_preferences);
+		self.scroll.anchor(ui.ctx());
 		let diagnostics_chords: Vec<model::KeyChord> = self
 			.keybinds
 			.chords(model::KeybindAction::CopyIssueDiagnostics)
@@ -5648,16 +5720,7 @@ impl MessagingUi {
 					.any(|event| matches!(event, egui::Event::Text(_) | egui::Event::Paste(_)))
 			});
 		let diagnostics_allowed = |chord: &model::KeyChord| {
-			let function_key = chord
-				.key
-				.strip_prefix('F')
-				.and_then(|number| number.parse::<u8>().ok())
-				.is_some_and(|number| (1..=35).contains(&number));
-			function_key
-				|| chord.modifiers
-					& (model::keybinds::PRIMARY | model::keybinds::CTRL | model::keybinds::ALT)
-					!= 0
-				|| !diagnostics_typing
+			!diagnostics_typing || crate::keybinds::works_while_typing(chord)
 		};
 		if self.keybind_capture.is_none()
 			&& !self.ime_active
@@ -5717,7 +5780,9 @@ impl MessagingUi {
 		commands.extend(state.navigate_after_join());
 		// A chat link to an unloaded thread opens once its bounded channel read admits it.
 		commands.extend(state.resolve_pending_link());
-		if let Some(action) = self.poll_creator.show(ui.ctx(), state, &mut self.avatars)
+		if let Some(action) =
+			self.poll_creator
+				.show(ui.ctx(), state, &mut self.avatars, self.hide_nitro_emojis)
 			&& let Some(command) = state.prepare_poll(None, action)
 		{
 			commands.push(command);
@@ -5752,6 +5817,14 @@ impl MessagingUi {
 		if self.settings.open {
 			self.show_settings(&ctx, state, &mut commands);
 			ui.disable();
+		}
+		// An open image viewer owns Escape; it runs later this frame.
+		if self.profile.guild_tag_open()
+			&& self.profile_image.is_none()
+			&& ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+		{
+			self.profile.close_guild_tag();
+			state.clear_guild_tag();
 		}
 		if self.server_settings.is_open() {
 			// An open image viewer owns Escape; it runs later this frame.
@@ -6563,6 +6636,14 @@ impl MessagingUi {
 				{
 					commands.push(command);
 				}
+				if let Some(pair) = self.timeline.clear_embeds.take() {
+					self.clearing_embeds = Some(pair);
+				}
+				if let Some((channel, message)) = self.timeline.clear_embeds_direct.take()
+					&& let Some(command) = state.prepare_clear_embeds(channel, message)
+				{
+					commands.push(command);
+				}
 				if let Some(id) = self.timeline.remove_preserved.take() {
 					state.discard_preserved_deleted(id);
 				}
@@ -6979,6 +7060,10 @@ impl MessagingUi {
 					self.profile.hide();
 					self.contact_editor.open(user, true, state)
 				}
+				user_menu::Action::RemoveFriend(user) => {
+					self.friend_removal = Some((state.generation, user));
+					None
+				}
 				user_menu::Action::Moderate { guild, user, kind } => {
 					self.profile.hide();
 					self.moderation.open(guild, user, kind, state);
@@ -7033,8 +7118,9 @@ impl MessagingUi {
 			let anchor = self.profile.anchor_or_place(&ctx, user.id);
 			self.profile.ingest_opener_rect(&ctx);
 			self.profile.calls_blocked = self.calls_unavailable(state);
-			// The viewer opens over the card and closing it returns here.
-			self.profile.viewer_open = self.profile_image.is_some();
+			// The viewer and server tag popout open over the card and closing them returns here.
+			self.profile.viewer_open =
+				self.profile_image.is_some() || self.profile.guild_tag_open();
 			let action = profiles::show_with_session(
 				ui,
 				&user,
@@ -7057,6 +7143,48 @@ impl MessagingUi {
 			}
 		} else {
 			self.profile_link = None;
+		}
+
+		if let Some(tag) = self.profile.guild_tag_target().cloned() {
+			if state.guild_tag.as_ref().is_none_or(|view| view.tag != tag)
+				&& let Some(command) = state.request_guild_tag(tag.clone())
+			{
+				commands.push(command);
+			}
+			if let Some(action) = profiles::show_guild_tag(
+				ui,
+				state,
+				&mut self.avatars,
+				&mut self.profile,
+				self.profile_image.is_some(),
+			) {
+				match action {
+					profiles::GuildTagAction::Close => {
+						self.profile.close_guild_tag();
+						state.clear_guild_tag();
+					}
+					profiles::GuildTagAction::Retry => {
+						state.guild_tag_cache.clear();
+						if let Some(command) = state.request_guild_tag(tag) {
+							commands.push(command);
+						}
+					}
+					profiles::GuildTagAction::OpenServer(guild) => {
+						self.profile.close_guild_tag();
+						state.clear_guild_tag();
+						self.profile.close();
+						if state.guild(guild).is_some() && self.server_settings.navigate_away(state)
+						{
+							self.guild = Some(guild);
+							if let Some(command) = state.select_guild(guild) {
+								commands.push(command);
+							}
+						}
+					}
+				}
+			}
+		} else if state.guild_tag.is_some() {
+			state.clear_guild_tag();
 		}
 
 		if let Some(image) = &self.profile_image
@@ -7119,6 +7247,43 @@ impl MessagingUi {
 					self.deleting = None;
 				}
 				Some(dialog::Choice::Cancelled) => self.deleting = None,
+				None => {}
+			}
+		}
+		if self.clearing_embeds.is_some_and(|(channel, message)| {
+			state.selected != Some(channel) || state.timeline.get(message).is_none()
+		}) {
+			self.clearing_embeds = None;
+		}
+		if let Some((channel, message)) = self.clearing_embeds {
+			let allowed = state.can_clear_embeds(channel, message);
+			let confirm = dialog::Confirm::new(
+				"remove-all-embeds",
+				"timeline-message-actions-remove-embeds-title",
+				"timeline-message-actions-remove-embeds-body",
+			)
+			.danger()
+			.confirm_label("timeline-message-actions-remove-all-embeds")
+			.enabled(allowed);
+			let confirm = if allowed {
+				confirm.note(
+					dialog::Level::Info,
+					"timeline-message-actions-remove-embeds-shift-note",
+				)
+			} else {
+				confirm.note(
+					dialog::Level::Warning,
+					"timeline-message-actions-remove-embeds-unavailable",
+				)
+			};
+			match confirm.show(&ctx) {
+				Some(dialog::Choice::Confirmed) => {
+					if let Some(command) = state.prepare_clear_embeds(channel, message) {
+						commands.push(command);
+					}
+					self.clearing_embeds = None;
+				}
+				Some(dialog::Choice::Cancelled) => self.clearing_embeds = None,
 				None => {}
 			}
 		}
@@ -7507,6 +7672,8 @@ mod composer_tests {
 		let ctx = egui::Context::default();
 		let mut state = edit_state();
 		let mut view = MessagingUi::default();
+		// A foreground popup laid over this rect, as a profile or picker can cover the composer.
+		let cover = std::cell::Cell::new(None::<egui::Rect>);
 		let frame = |view: &mut MessagingUi, state: &mut State, events| {
 			let mut commands = Vec::new();
 			let output = ctx.run_ui(
@@ -7521,6 +7688,14 @@ mod composer_tests {
 				},
 				|ui| {
 					commands = view.show(ui, state);
+					if let Some(rect) = cover.get() {
+						egui::Area::new(egui::Id::unique("cover"))
+							.order(egui::Order::Foreground)
+							.fixed_pos(rect.min)
+							.show(ui.ctx(), |ui| {
+								ui.allocate_exact_size(rect.size(), egui::Sense::click())
+							});
+					}
 				},
 			);
 			output.drop_without_applying_deltas();
@@ -7561,11 +7736,74 @@ mod composer_tests {
 				.iter()
 				.all(|command| !matches!(command, Command::Send { .. } | Command::Edit { .. }))
 		);
+		// A middle-click paste that fits goes in where it lands; one the edit would cut at the
+		// limit goes to the clipboard worker like Ctrl+V, which must not read the clipboard.
+		let at = ctx
+			.read_response(request.target)
+			.unwrap()
+			.interact_rect
+			.center();
+		let middle = |text: String| {
+			vec![
+				egui::Event::PointerMoved(at),
+				egui::Event::MiddleClickPaste { pos: at, text },
+			]
+		};
+		frame(&mut view, &mut state, middle(" selected".into()));
+		let draft = state.drafts[&channel].clone();
+		assert!(draft.contains(" selected"), "{draft}");
+		let long = "x".repeat(state.content_limit() + model::message_options::PREFIX_ALLOWANCE);
+		frame(&mut view, &mut state, middle(long.clone()));
+		let request = view
+			.attachment_paste_requested
+			.take()
+			.expect("an oversized middle-click paste is not cut silently");
+		assert!(request.selection);
+		assert_eq!(request.text, Some(long.clone()));
+		assert_eq!(state.drafts[&channel], draft);
+		// A popup over the composer keeps the paste, whatever its length.
+		cover.set(
+			ctx.read_response(request.target)
+				.map(|response| response.interact_rect),
+		);
+		// A new area is laid out unseen first, then takes input from the frame after.
+		for _ in 0..2 {
+			frame(&mut view, &mut state, vec![]);
+		}
+		frame(&mut view, &mut state, middle(long));
+		assert!(view.attachment_paste_requested.is_none());
+		assert_eq!(state.drafts[&channel], draft);
+		cover.set(None);
+		frame(&mut view, &mut state, vec![]);
+		// Line ends are counted as the LF they become, so text that fits once they are stays
+		// in the edit rather than going to the worker.
+		let room = state.content_limit() + model::message_options::PREFIX_ALLOWANCE
+			- draft.chars().count();
+		frame(&mut view, &mut state, middle("y\r\n".repeat(room / 2)));
+		assert!(view.attachment_paste_requested.is_none());
+		let draft = &state.drafts[&channel];
+		assert_eq!(draft.matches("y\n").count(), room / 2, "{draft:?}");
+		assert!(!draft.contains('\r'));
+		// Offline the worker could not attach it, and the composer may lack focus for the text
+		// it hands back, so the edit keeps the paste where it landed.
+		state.gateway_connected = false;
+		state.drafts.insert(channel, String::new());
+		let limit = state.content_limit() + model::message_options::PREFIX_ALLOWANCE;
+		frame(&mut view, &mut state, middle("z".repeat(limit + 1)));
+		assert!(view.attachment_paste_requested.is_none());
+		assert!(state.drafts[&channel].starts_with('z'));
 		assert!(
 			!commands
 				.iter()
 				.any(|command| matches!(command, Command::Send { .. } | Command::Edit { .. }))
 		);
+		// Attach-less pastes stay in the edit but still normalize CRLF, or CRs eat the limit.
+		state.drafts.insert(channel, String::new());
+		frame(&mut view, &mut state, middle("y\r\n".repeat(limit / 2)));
+		assert!(view.attachment_paste_requested.is_none());
+		let draft = &state.drafts[&channel];
+		assert_eq!(draft.matches("y\n").count(), limit / 2, "{draft:?}");
+		assert!(!draft.contains('\r'));
 	}
 
 	#[test]
@@ -7628,10 +7866,8 @@ mod composer_tests {
 	#[test]
 	fn a_bound_mouse_button_holds_push_to_mute_instead_of_navigating() {
 		let mut view = MessagingUi::default();
-		assert!(!view.wants_mouse_buttons());
 		assert!(!view.button_claimed(egui::PointerButton::Middle));
 		view.keybinds.push_to_mute = model::KeyChord::new("MouseExtra1", 0);
-		assert!(view.wants_mouse_buttons());
 		assert!(view.button_claimed(egui::PointerButton::Extra1));
 		assert!(!view.button_claimed(egui::PointerButton::Extra2));
 		let ctx = egui::Context::default();
@@ -7666,7 +7902,11 @@ mod composer_tests {
 			chord: model::KeyChord::new("Y", 0),
 		}];
 		let ctx = egui::Context::default();
-		let pressed = |focused: bool, key: egui::Key, modifiers: egui::Modifiers, expected: u8| {
+		let pressed = |focused: bool,
+		               typing: bool,
+		               key: egui::Key,
+		               modifiers: egui::Modifiers,
+		               expected: u8| {
 			ctx.run_ui(
 				egui::RawInput {
 					focused,
@@ -7680,25 +7920,47 @@ mod composer_tests {
 					..Default::default()
 				},
 				|ui| {
+					if typing {
+						ui.memory_mut(|memory| memory.request_focus(egui::Id::unique("composer")));
+					}
 					assert_eq!(view.voice_toggle_pressed(ui.ctx()), expected);
 				},
 			)
 			.drop_without_applying_deltas();
 		};
-		pressed(true, egui::Key::Y, egui::Modifiers::NONE, 1);
-		pressed(false, egui::Key::Y, egui::Modifiers::NONE, 0);
-		pressed(
-			true,
-			egui::Key::M,
-			egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-			1,
-		);
-		pressed(
-			false,
-			egui::Key::M,
-			egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-			0,
-		);
+		let mute = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+		pressed(true, false, egui::Key::Y, egui::Modifiers::NONE, 1);
+		pressed(false, false, egui::Key::Y, egui::Modifiers::NONE, 0);
+		pressed(true, false, egui::Key::M, mute, 1);
+		pressed(false, false, egui::Key::M, mute, 0);
+		// Typing in a text field must not swallow modifier voice chords, while plain keys still type.
+		pressed(true, true, egui::Key::M, mute, 1);
+		pressed(true, true, egui::Key::Y, egui::Modifiers::NONE, 0);
+
+		// While a row records a shortcut, the press belongs to the recorder. This handler runs
+		// first, in the logic pass, so it must neither toggle nor consume the key.
+		view.keybind_capture = Some(crate::keybinds::CaptureTarget::Custom(0));
+		ctx.run_ui(
+			egui::RawInput {
+				focused: true,
+				events: vec![egui::Event::Key {
+					key: egui::Key::M,
+					physical_key: None,
+					pressed: true,
+					repeat: false,
+					modifiers: mute,
+				}],
+				..Default::default()
+			},
+			|ui| {
+				assert_eq!(view.voice_toggle_pressed(ui.ctx()), 0);
+				assert!(
+					ui.input(|input| input.key_pressed(egui::Key::M)),
+					"the chord being recorded was consumed before the recorder saw it",
+				);
+			},
+		)
+		.drop_without_applying_deltas();
 	}
 
 	#[test]
@@ -11501,12 +11763,13 @@ mod composer_tests {
 	}
 
 	#[test]
-	fn composer_add_menu_opens_with_pointer_and_keyboard() {
+	fn double_click_upload_button_chooses_files_and_preserves_the_add_menu() {
 		use egui::PointerButton::Primary;
-		for (button, key) in [
-			(Some(Primary), None),
-			(None, Some(egui::Key::Enter)),
-			(None, Some(egui::Key::Space)),
+		for (clicks, button, key, expected) in [
+			(1, Some(Primary), None, (false, true)),
+			(2, Some(Primary), None, (true, false)),
+			(1, None, Some(egui::Key::Enter), (false, true)),
+			(1, None, Some(egui::Key::Space), (false, true)),
 		] {
 			let ctx = egui::Context::default();
 			ctx.enable_accesskit();
@@ -11544,17 +11807,19 @@ mod composer_tests {
 				((bounds.y0 + bounds.y1) / 2.0) as f32,
 			);
 			if let Some(button) = button {
-				for pressed in [true, false] {
-					frame(vec![
-						egui::Event::PointerMoved(pos),
-						egui::Event::PointerButton {
-							pos,
-							button,
-							pressed,
-							modifiers: egui::Modifiers::NONE,
-						},
-					])
-					.drop_without_applying_deltas();
+				for _ in 0..clicks {
+					for pressed in [true, false] {
+						frame(vec![
+							egui::Event::PointerMoved(pos),
+							egui::Event::PointerButton {
+								pos,
+								button,
+								pressed,
+								modifiers: egui::Modifiers::NONE,
+							},
+						])
+						.drop_without_applying_deltas();
+					}
 				}
 			} else {
 				use egui::accesskit::{Action, ActionRequest, TreeId};
@@ -11586,8 +11851,8 @@ mod composer_tests {
 			}
 			assert_eq!(
 				(view.attach_requested, egui::Popup::is_any_open(&ctx)),
-				(false, true),
-				"button: {button:?}, key: {key:?}",
+				expected,
+				"clicks: {clicks}, button: {button:?}, key: {key:?}",
 			);
 		}
 	}

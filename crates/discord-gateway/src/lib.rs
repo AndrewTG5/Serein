@@ -3073,6 +3073,7 @@ mod tests {
 					status: model::PresenceStatus::DoNotDisturb,
 					custom_status: "Synthetic focus".into(),
 					expires_at_ms: None,
+					status_expires_at_ms: None,
 				});
 				let (finished, done) = tokio::sync::oneshot::channel();
 				let server = async {
@@ -3144,17 +3145,20 @@ mod tests {
 									status: model::PresenceStatus::DoNotDisturb,
 									custom_status: "Skipped intermediate".into(),
 									expires_at_ms: None,
+									status_expires_at_ms: None,
 								});
 								own_presence.send_replace(model::OwnPresence {
 									status: model::PresenceStatus::DoNotDisturb,
 									custom_status: "On a break".into(),
 									expires_at_ms: None,
+									status_expires_at_ms: None,
 								});
 							} else if status_text.is_some() && connection == 1 {
 								own_presence.send_replace(model::OwnPresence {
 									status: model::PresenceStatus::DoNotDisturb,
 									custom_status: String::new(),
 									expires_at_ms: None,
+									status_expires_at_ms: None,
 								});
 							}
 						}
